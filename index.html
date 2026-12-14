@@ -14,11 +14,18 @@ button.primary{background:#1765ac;color:white;border-color:#1765ac}
 button:disabled{opacity:.45;cursor:default}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;font:12px ui-monospace,monospace;background:#8881;padding:10px;border-radius:6px}
 #status{font-weight:600}.good{color:#18854a}.bad{color:#d04444}
+.monitorMetrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px}
+.monitorMetrics div{display:flex;flex-direction:column;gap:2px}.monitorMetrics strong{font-size:1.2rem}
+.monitorTable{width:100%;border-collapse:collapse;font-size:.85rem;white-space:nowrap}
+.monitorTable th,.monitorTable td{text-align:right;padding:6px;border-bottom:1px solid #8883}
+.monitorTable th:first-child,.monitorTable td:first-child{text-align:left}
+.monitorTable thead{position:sticky;top:0;background:Canvas}
 </style>
 </head>
 <body>
-<h1>XM126 Web Flasher</h1><small>v0.2.0 · MCUboot serial recovery · 2026-12-14</small>
-<section><h2>1. USB connection</h2>
+<h1>XM126 Web Flasher</h1><small>v0.3.0 · USB firmware flasher + Bluetooth monitor · 2026-12-14</small>
+<nav aria-label="Application mode" style="display:flex;gap:8px;margin:12px 0"><button id="tabFlasher" class="primary" aria-pressed="true">USB Flasher</button><button id="tabMonitor" aria-pressed="false">Bluetooth Monitor</button></nav>
+<div id="flasherPanel"><section><h2>1. USB connection</h2>
 <p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open directly in Edge or Chrome for Android (not an embedded browser).</p>
 <p id="support"></p><p id="status" role="status">Disconnected</p>
 <button id="connect" class="primary">Connect XB122</button><button id="disconnect" disabled>Disconnect</button>
@@ -36,6 +43,35 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 <section><h2>4. Diagnostic log</h2>
 <button id="copy">Copy Log</button><button id="clear">Clear Log</button><pre id="log" aria-live="off"></pre></section>
 <p class="muted">Firmware stays in your browser. No external dependencies, analytics or firmware data transfers to servers. Upload is experimental and not yet tested on hardware.</p>
+</div>
+<div id="monitorPanel" hidden>
+<section><h2>Bluetooth Sensor Monitor</h2>
+<p id="btCapability" role="status">Checking browser support…</p>
+<button id="btStart" class="primary">Start Scan</button><button id="btWatch">Watch Selected XM126</button><button id="btStop" disabled>Stop</button>
+<p id="btStatus" role="status">Not scanning.</p>
+<p class="muted">Keep this page visible. Start scanning before resetting the sensor. BTHome data arrives in five-second bursts; quiet periods are normal. No pairing or GATT connection needed.</p>
+<label for="btSensor">Sensor</label> <select id="btSensor" style="max-width:100%;font:inherit"><option value="">Waiting for sensor data</option></select>
+<p id="btDiscovered" class="muted"></p>
+</section>
+<section><h2>Latest reading <span id="btSource" class="muted" style="font-size:.8em"></span></h2>
+<div style="text-align:center;padding:12px"><small>Radar distance</small><div id="btIn" style="font-size:2.5rem;font-weight:650">—</div><div id="btMm" class="muted">— mm</div></div>
+<div class="monitorMetrics">
+<div><small>Battery</small><strong id="btBattery">—</strong></div><div><small>Supply voltage</small><strong id="btVoltage">—</strong></div>
+<div><small>MCU temperature</small><strong id="btTemp">—</strong></div><div><small>Bluetooth RSSI</small><strong id="btRssi">—</strong></div>
+<div><small>Packet ID</small><strong id="btPacket">—</strong></div><div><small>Reported volume</small><strong id="btVolume">—</strong></div>
+</div>
+<p id="btAge">No measurement received.</p><p id="btRaw" class="muted" style="font:12px ui-monospace,monospace;overflow-wrap:anywhere"></p>
+<p class="muted">Volume uses the current firmware's tank geometry, not your test bucket. Distance is the raw sensor measurement.</p></section>
+<section><h2>Radar distance history (inches)</h2>
+<svg id="btGraph" viewBox="0 0 640 230" role="img" aria-label="Radar distance over time" style="width:100%;height:auto;min-height:130px"></svg>
+<p id="btStats" class="muted"></p>
+<button id="btCsv" disabled>Export CSV</button><button id="btClear" disabled>Clear History</button>
+<div style="overflow:auto;max-height:280px"><table class="monitorTable"><thead><tr><th>Time</th><th>Distance (in)</th><th>mm</th><th>V</th><th>°F</th><th>dBm</th><th>Packet</th></tr></thead><tbody id="btRows"></tbody></table></div>
+<p class="muted">History is held in this browser tab (up to 5,000 unique measurements total). Export before closing or refreshing. Repeated packets update signal strength but do not add duplicate graph points.</p></section>
+<section><h2>Manual BTHome decoder</h2><p>Fallback if the browser does not expose scanning. Paste the FCD2 service-data bytes from nRF Connect, or the complete raw advertising packet. Imported readings are labeled manual, not live.</p>
+<textarea id="btPaste" rows="3" style="width:100%;box-sizing:border-box;font:inherit" placeholder="40 00 00 01 64 02 86 0B …"></textarea>
+<button id="btDecode">Decode Packet</button><p id="btDecodeStatus" role="status"></p></section>
+</div>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -311,6 +347,186 @@ try{
 $('support').textContent='Secure context: '+(isSecureContext?'yes':'no')+' · WebUSB: '+(navigator.usb?'available':'unavailable')+' · Protocol self-test: '+(selfTest?'passed':'FAILED');
 log('Browser: '+navigator.userAgent);log($('support').textContent);
 controls();if(!selfTest){$('connect').disabled=true;status('Internal self-test failed','bad');}
+</script>
+<script>
+
+(() => {
+'use strict';
+const el=id=>document.getElementById(id), bt=navigator.bluetooth;
+const uuid='0000fcd2-0000-1000-8000-00805f9b34fb', maxHistory=5000;
+const devices=new Map(), seen=new Map();let history=[],selected='',scan=null,watch=null,starting=false,generation=0,duplicates=0,decodeErrors=0;
+const fmt=(n,d=0)=>Number.isFinite(n)?n.toFixed(d):'—';
+const hexBytes=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join(' ').toUpperCase();
+function parse(bytes){
+ if(!bytes.length||(bytes[0]&0xe0)!==0x40)throw Error('Not a BTHome v2 payload');
+ if(bytes[0]&1)throw Error('Encrypted BTHome is not supported');
+ const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),out={};
+ const fields={0:[1,'packet',1],1:[1,'battery',1],2:[2,'tempC',0.01,true],12:[2,'voltage',0.001],64:[2,'distance',1],85:[4,'volume',0.001]};
+ let off=1;
+ while(off<bytes.length){
+  const id=bytes[off++],field=fields[id];
+  if(!field)throw Error('Unsupported BTHome object 0x'+id.toString(16).padStart(2,'0')+' (XM126 objects only)');
+  const [n,key,scale,signed]=field;
+  if(off+n>bytes.length)throw Error('Truncated BTHome object');
+  const value=n===1?view.getUint8(off):n===2?(signed?view.getInt16(off,true):view.getUint16(off,true)):view.getUint32(off,true);
+  out[key]=value*scale;off+=n;
+ }
+ if(!Object.keys(out).length)throw Error('Empty BTHome packet');
+ return out;
+}
+function parseInput(s){
+ let clean=s.trim().replace(/0x/gi,'').replace(/[\s,:-]/g,'');
+ if(!clean||!/^[0-9a-f]+$/i.test(clean)||clean.length%2)throw Error('Paste hexadecimal bytes only');
+ const b=Uint8Array.from(clean.match(/../g),x=>parseInt(x,16));
+ if((b[0]&0xe0)===0x40)return b;
+ if(b[0]===0xd2&&b[1]===0xfc)return b.slice(2);
+ for(let i=0;i<b.length;){const n=b[i];if(!n)break;if(i+n>=b.length)throw Error('Truncated advertisement');if(b[i+1]===0x16&&n>=4&&b[i+2]===0xd2&&b[i+3]===0xfc)return b.slice(i+4,i+n+1);i+=n+1;}
+ throw Error('No FCD2 service data found');
+}
+let selfTest=false;
+try{
+ const v=parse(parseInput('40 00 00 01 64 02 86 0B 0C FB 13 40 8D 00 55 6B 36 46 00'));
+ const negative=parse(Uint8Array.of(0x40,2,0x9c,0xff));
+ const truncated=(()=>{try{parse(Uint8Array.of(0x40,0x40,1));return false;}catch{return true;}})();
+ selfTest=v.packet===0&&v.battery===100&&v.distance===141&&Math.abs(v.tempC-29.5)<1e-8&&Math.abs(v.voltage-5.115)<1e-8&&Math.abs(v.volume-4601.451)<1e-8&&negative.tempC===-1&&truncated;
+}catch(e){el('btStatus').textContent='Decoder self-test failed: '+e.message;}
+function capabilities(){
+ const direct=!!bt&&typeof bt.requestLEScan==='function';
+ const watched=!!bt&&typeof BluetoothDevice!=='undefined'&&typeof BluetoothDevice.prototype.watchAdvertisements==='function';
+ el('btCapability').textContent='Secure context: '+(isSecureContext?'yes':'no')+' · Web Bluetooth: '+(bt?'available':'unavailable')+' · LE scan: '+(direct?'available':'unavailable')+' · Device watch: '+(watched?'available':'unavailable')+' · Decoder self-test: '+(selfTest?'passed':'FAILED');
+ el('btStart').disabled=starting||!!scan||!!watch||!direct||!selfTest||!isSecureContext;
+ el('btWatch').disabled=starting||!!scan||!!watch||!watched||!selfTest||!isSecureContext;
+ el('btStop').disabled=!scan&&!watch&&!starting;
+ el('btDecode').disabled=!selfTest;
+}
+function remember(id,name){
+ if(!devices.has(id))devices.set(id,{name:name||'XM126 (unnamed)',last:null,lastKey:null,lastRecordAt:0});
+ const d=devices.get(id);if(name)d.name=name;return d;
+}
+function refreshSelect(){
+ const select=el('btSensor');select.replaceChildren();
+ if(!devices.size){select.add(new Option('Waiting for sensor data',''));selected='';return;}
+ if(!devices.has(selected))selected=devices.keys().next().value;
+ for(const [id,d] of devices)select.add(new Option(d.name+' · '+(id==='manual'?'manual':id.slice(-8)),id));
+ select.value=selected;
+}
+function ingest(id,name,raw,rssi,source){
+ const values=parse(raw),now=Date.now(),d=remember(id,name),key=hexBytes(raw);
+ const row={...values,ts:now,id,name:d.name,rssi:Number.isFinite(rssi)?rssi:null,raw:key,source};
+ d.last=row;
+ // Only suppress repeats of the same payload during the burst, not future counter wrap/reboot.
+ if(d.lastKey!==key||now-d.lastRecordAt>=10000||source==='manual'){
+  d.lastKey=key;d.lastRecordAt=now;history.push(row);if(history.length>maxHistory)history.shift();
+ }else{duplicates++;const last=history.findLast?history.findLast(x=>x.id===id):history.slice().reverse().find(x=>x.id===id);if(last&&last.raw===key&&row.rssi!==null)last.rssi=row.rssi;}
+ if(!selected)selected=id;refreshSelect();render();
+}
+function onAdvertisement(e){
+ const id=e.device?.id;if(!id)return;
+ const name=e.name||e.device.name||'';
+ if(name.startsWith('XM126'))seen.set(id,name);
+ const allowed=seen.has(id)||watch?.device.id===id;
+ if(!allowed)return;
+ el('btDiscovered').textContent='XM126 devices heard: '+seen.size+' · Waiting for FCD2 sensor data if no readings yet.';
+ let v;
+ e.serviceData?.forEach((data,key)=>{if(String(key).toLowerCase()===uuid||String(key).toLowerCase()==='fcd2')v=data;});
+ if(!v)return;
+ try{ingest(id,name||seen.get(id)||'XM126',new Uint8Array(v.buffer,v.byteOffset,v.byteLength),e.rssi,'live');el('btStatus').textContent='Receiving live FCD2 advertisements.';}
+ catch(err){decodeErrors++;el('btStatus').textContent='FCD2 decode error ('+decodeErrors+'): '+err.message;}
+}
+async function startScan(){
+ if(starting||scan||watch)return;
+ const epoch=++generation;starting=true;capabilities();el('btStatus').textContent='Requesting scan permission…';
+ try{
+  const s=await bt.requestLEScan({acceptAllAdvertisements:true,keepRepeatedDevices:true});
+  if(epoch!==generation){s.stop();return;}
+  scan=s;el('btStatus').textContent='Scanning for XM126 advertisements. Reset the sensor now if needed.';
+ }catch(e){if(epoch===generation)el('btStatus').textContent='Scan unavailable: '+e.message;}
+ finally{if(epoch===generation){starting=false;capabilities();}}
+}
+async function startWatch(){
+ if(starting||scan||watch)return;
+ const epoch=++generation;starting=true;capabilities();el('btStatus').textContent='Select XM126 Tank during its connectable window. Reset the sensor if necessary.';
+ try{
+  const device=await bt.requestDevice({filters:[{namePrefix:'XM126'}],optionalServices:[uuid]});
+  if(epoch!==generation)return;
+  seen.set(device.id,device.name||'XM126');
+  const controller=new AbortController();
+  watch={device,controller};device.addEventListener('advertisementreceived',onAdvertisement);
+  await device.watchAdvertisements({signal:controller.signal});
+  if(epoch!==generation)return;
+  el('btStatus').textContent='Watching '+(device.name||'XM126')+' for advertisements; no GATT connection.';
+ }catch(e){if(epoch===generation){if(watch){watch.device.removeEventListener('advertisementreceived',onAdvertisement);watch.controller.abort();watch=null;}el('btStatus').textContent='Device watch unavailable: '+e.message;}}
+ finally{if(epoch===generation){starting=false;capabilities();}}
+}
+function stop(){
+ ++generation;starting=false;if(scan){try{scan.stop();}catch{}scan=null;}
+ if(watch){watch.device.removeEventListener('advertisementreceived',onAdvertisement);watch.controller.abort();watch=null;}
+ el('btStatus').textContent='Stopped. Last readings retained.';capabilities();
+}
+function node(tag,attrs={},value){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(value!==undefined)n.textContent=value;return n;}
+function graph(rows){
+ const g=el('btGraph');g.replaceChildren();
+ const points=rows.filter(r=>Number.isFinite(r.distance));
+ if(!points.length){g.append(node('text',{x:320,y:110,'text-anchor':'middle',fill:'currentColor'},'No valid distance measurements yet'));return;}
+ const x0=54,x1=622,y0=18,y1=190;
+ const minT=points[0].ts,maxT=Math.max(minT+1000,points[points.length-1].ts);
+ let lo=Math.min(...points.map(r=>r.distance/25.4)),hi=Math.max(...points.map(r=>r.distance/25.4));
+ const padding=Math.max(.25,(hi-lo)*.1);lo=Math.max(0,lo-padding);hi+=padding;
+ const x=r=>x0+(r.ts-minT)/(maxT-minT)*(x1-x0),y=r=>y1-(r.distance/25.4-lo)/(hi-lo)*(y1-y0);
+ for(let i=0;i<=4;i++){const yy=y1-i*(y1-y0)/4;g.append(node('line',{x1:x0,y1:yy,x2:x1,y2:yy,stroke:'currentColor',opacity:.15}),node('text',{x:x0-7,y:yy+4,'text-anchor':'end','font-size':12,fill:'currentColor'},(lo+(hi-lo)*i/4).toFixed(2)));}
+ g.append(node('polyline',{points:points.map(r=>x(r)+','+y(r)).join(' '),fill:'none',stroke:'#2683cd','stroke-width':2}));
+ for(const r of points.slice(-500)){const c=node('circle',{cx:x(r),cy:y(r),r:3,fill:'#2683cd'});c.append(node('title',{},new Date(r.ts).toLocaleTimeString()+' · '+(r.distance/25.4).toFixed(2)+' in'));g.append(c);}
+ g.append(node('text',{x:x0,y:215,'font-size':12,fill:'currentColor'},new Date(minT).toLocaleTimeString()),node('text',{x:x1,y:215,'text-anchor':'end','font-size':12,fill:'currentColor'},new Date(points[points.length-1].ts).toLocaleTimeString()));
+}
+function age(){
+ const r=devices.get(selected)?.last;
+ if(!r){el('btAge').textContent='No measurement received.';return;}
+ const s=Math.floor((Date.now()-r.ts)/1000);
+ el('btAge').textContent=(r.source==='manual'?'Imported ':'Last packet ')+new Date(r.ts).toLocaleTimeString()+' · '+(s<60?s+' sec':Math.floor(s/60)+' min '+s%60+' sec')+' ago'+(s>120?' · waiting for next burst':'');
+}
+function render(){
+ const r=devices.get(selected)?.last,rows=history.filter(x=>x.id===selected);
+ el('btSource').textContent=r?'· '+r.source:'';
+ el('btIn').textContent=r&&Number.isFinite(r.distance)?fmt(r.distance/25.4,2)+' in':'—';
+ el('btMm').textContent=fmt(r?.distance)+' mm';
+ el('btBattery').textContent=fmt(r?.battery)+' %';el('btVoltage').textContent=fmt(r?.voltage,3)+' V';
+ el('btTemp').textContent=Number.isFinite(r?.tempC)?fmt(r.tempC*1.8+32,1)+' °F / '+fmt(r.tempC,1)+' °C':'—';
+ el('btRssi').textContent=fmt(r?.rssi)+' dBm';el('btPacket').textContent=fmt(r?.packet);
+ el('btVolume').textContent=fmt(r?.volume,3)+' L';el('btRaw').textContent=r?'FCD2: '+r.raw:'';
+ age();graph(rows);
+ const valid=rows.filter(x=>Number.isFinite(x.distance)).map(x=>x.distance/25.4);
+ el('btStats').textContent=rows.length+' measurements · '+duplicates+' duplicate packets ignored'+(valid.length?' · min '+Math.min(...valid).toFixed(2)+' in · max '+Math.max(...valid).toFixed(2)+' in · avg '+(valid.reduce((a,b)=>a+b,0)/valid.length).toFixed(2)+' in':'');
+ const body=el('btRows');body.replaceChildren();
+ for(const row of rows.slice(-100).reverse()){
+  const tr=document.createElement('tr');for(const value of [new Date(row.ts).toLocaleTimeString(),fmt(Number.isFinite(row.distance)?row.distance/25.4:null,2),fmt(row.distance),fmt(row.voltage,3),fmt(Number.isFinite(row.tempC)?row.tempC*1.8+32:null,1),fmt(row.rssi),fmt(row.packet)]){const td=document.createElement('td');td.textContent=value;tr.append(td);}body.append(tr);
+ }
+ el('btCsv').disabled=!history.length;el('btClear').disabled=!history.length;
+}
+function csv(){
+ const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ const lines=[['timestamp','source','sensor_id','name','packet_id','distance_mm','distance_in','battery_pct','voltage_v','temperature_c','temperature_f','rssi_dbm','volume_l','raw_fcd2']];
+ for(const r of history)lines.push([new Date(r.ts).toISOString(),r.source,r.id,r.name,r.packet,r.distance,Number.isFinite(r.distance)?(r.distance/25.4).toFixed(4):'',r.battery,r.voltage,r.tempC,Number.isFinite(r.tempC)?(r.tempC*1.8+32).toFixed(2):'',r.rssi,r.volume,r.raw]);
+ const blob=new Blob([lines.map(x=>x.map(quote).join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
+ const a=document.createElement('a');a.href=url;a.download='xm126-readings-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function switchTab(monitor){
+ if(monitor&&typeof uploading!=='undefined'&&uploading){alert('Finish the USB firmware upload before switching tabs.');return;}
+ if(!monitor&&(scan||watch||starting))stop();
+ el('flasherPanel').hidden=monitor;el('monitorPanel').hidden=!monitor;
+ for(const [id,active] of [['tabFlasher',!monitor],['tabMonitor',monitor]]){el(id).classList.toggle('primary',active);el(id).setAttribute('aria-pressed',String(active));}
+ if(monitor){capabilities();render();}
+}
+el('tabFlasher').onclick=()=>switchTab(false);el('tabMonitor').onclick=()=>switchTab(true);
+el('btStart').onclick=startScan;el('btWatch').onclick=startWatch;el('btStop').onclick=stop;
+el('btSensor').onchange=()=>{selected=el('btSensor').value;render();};
+el('btDecode').onclick=()=>{try{ingest('manual','Manual packet',parseInput(el('btPaste').value),null,'manual');selected='manual';refreshSelect();render();el('btDecodeStatus').textContent='Decoded successfully.';}catch(e){el('btDecodeStatus').textContent=e.message;}};
+el('btCsv').onclick=csv;el('btClear').onclick=()=>{if(confirm('Clear all Bluetooth measurement history?')){history=[];duplicates=0;for(const d of devices.values()){d.last=null;d.lastKey=null;d.lastRecordAt=0;}render();}};
+if(bt)bt.addEventListener('advertisementreceived',e=>{if(scan)onAdvertisement(e);});
+window.addEventListener('pagehide',()=>{if(scan||watch||starting)stop();});
+setInterval(()=>{if(!el('monitorPanel').hidden){age();if(scan&&!scan.active){scan=null;el('btStatus').textContent='Browser stopped the scan. Press Start Scan to resume.';capabilities();}}},1000);
+capabilities();render();
+if(location.hash==='#monitor')switchTab(true);
+})();
 </script>
 </body>
 </html>
