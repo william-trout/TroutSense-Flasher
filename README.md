@@ -1,20 +1,13 @@
 # XM126 Web Flasher
 
-MCUmgr firmware programming over USB. Standalone browser utility for the XM126 via the XB122 FTDI USB-UART bridge (0403:6015). Version 0.1.0 is diagnostic-only: no upload, erase, confirm or reset commands.
+Standalone WebUSB utility for the XM126 and XB122 FTDI bridge (0403:6015). Serve the root from GitHub Pages over HTTPS; no build dependencies.
 
-## Deploy
+## Android use
 
-Serve `index.html` from an HTTPS origin. In GitHub Pages settings, select Deploy from a branch, `main`, `/ (root)`, if the plan supports private-repository Pages. Private source does not necessarily imply private site access. No build step or external dependencies.
+1. Close Serial USB Terminal. Open the site in Edge or Chrome for Android, connect XB122, grant USB access.
+2. Hold DFU, press and release RESET, release DFU. Press Test Bootloader. v0.1 successfully received an image list on actual XM126 hardware in Edge Android.
+3. In v0.2 select the XM126 `.signed.bin` application file (not merged.hex or the BLE zip). Local validation checks MCUboot header, hash and signature TLV presence, not signature authenticity or board compatibility. Confirm the target and press Flash Firmware. Default serial recovery can overwrite the primary application slot.
+4. Keep USB connected and the browser in the foreground. The utility sends 256-byte chunks and checks each acknowledged offset. No automatic retries on errors. If stopped or failed, do not reset into potentially incomplete firmware; stay in recovery and review the log.
+5. Reset Device is enabled only if MCUboot reports the matching primary-slot image hash after upload. Check BLE advertising after resetting. The uploader is experimental and not yet tested on physical hardware.
 
-## Android test
-
-1. Close Serial USB Terminal and connect XB122 with a USB data cable.
-2. Open the HTTPS page in Chrome for Android, not an embedded browser.
-3. Press Connect XB122 and grant access. Check FTDI initialization.
-4. Hold DFU, press and release RESET, then release DFU.
-5. Press Test Bootloader. A matching CRC-valid SMP response confirms bidirectional framed transport, not necessarily successful image listing (payload is logged but not decoded).
-6. Copy the log for review.
-
-Uses WebUSB bulk transfers and FT-X vendor requests at 115200 8N1, base64 SMP framing, CRC-16/XMODEM and read-only SMP v1 image group 1 command 0. Not yet tested on physical hardware. Investigate USB and boot mode before implementing firmware writes.
-
-References: https://docs.mcuboot.com/serial_recovery.html ; https://docs.zephyrproject.org/latest/services/device_mgmt/smp_transport.html ; https://www.intra2net.com/en/developer/libftdi/documentation/ftdi_8c_source.html
+Uses SMP v1 serial framing with base64, CRC-16/XMODEM and <=127-byte frames. No uploads to a server. References: https://docs.mcuboot.com/serial_recovery.html ; https://docs.zephyrproject.org/latest/services/device_mgmt/smp_transport.html
