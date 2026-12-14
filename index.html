@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XM126 Web Flasher</title>
+<style>
+:root{color-scheme:light dark;font:16px system-ui,sans-serif}
+body{max-width:760px;margin:auto;padding:16px;line-height:1.45}
+h1{font-size:1.45rem;margin:0}h2{font-size:1.1rem;margin:0 0 8px}
+small,.muted{opacity:.75} section{border:1px solid #8886;border-radius:10px;padding:12px;margin:12px 0}
+button{font:inherit;padding:10px 14px;border:1px solid #888;border-radius:7px;margin:4px 4px 4px 0;cursor:pointer}
+button.primary{background:#1765ac;color:white;border-color:#1765ac}
+button:disabled{opacity:.45;cursor:default}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;font:12px ui-monospace,monospace;background:#8881;padding:10px;border-radius:6px}
+#status{font-weight:600}.good{color:#18854a}.bad{color:#d04444}
+</style>
+</head>
+<body>
+<h1>XM126 Web Flasher</h1><small>v0.1.0 · USB diagnostics only · 2026-12-14</small>
+<section><h2>1. USB connection</h2>
+<p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open this page directly in Chrome for Android (not an embedded browser).</p>
+<p id="support"></p><p id="status" role="status">Disconnected</p>
+<button id="connect" class="primary">Connect XB122</button><button id="disconnect" disabled>Disconnect</button>
+<p class="muted">FTDI 0403:6015 · 115200 baud · 8N1 · no flow control</p></section>
+<section><h2>2. Read-only MCUboot test</h2>
+<p>Hold DFU, press and release RESET, then release DFU. Press Test Bootloader. This requests the image list; it does not erase, upload, confirm or reset anything.</p>
+<button id="probe" class="primary" disabled>Test Bootloader</button>
+<p id="result" role="status">Not tested.</p></section>
+<section><h2>3. Diagnostic log</h2>
+<button id="copy">Copy Log</button><button id="clear">Clear Log</button><pre id="log" aria-live="off"></pre></section>
+<p class="muted">Firmware upload is intentionally disabled in this version. No external dependencies, analytics or firmware data transfers to servers.</p>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const enc=new TextEncoder();
+let device=null, session=0, busy=false, connected=false, pending=null, seq=0;
+let line=[], frameKind=0, marker=0, body=[], expected=0;
+const hex=a=>Array.from(a,b=>b.toString(16).padStart(2,'0')).join(' ');
+const concat=(...arrays)=>Uint8Array.from(arrays.flatMap(a=>Array.from(a)));
+function log(t){const el=$('log');el.textContent+=new Date().toLocaleTimeString()+' '+t+'\n';if(el.textContent.length>60000)el.textContent=el.textContent.slice(-50000);el.scrollTop=el.scrollHeight;}
+function status(t,kind=''){$('status').textContent=t;$('status').className=kind;}
+function result(t,kind=''){$('result').textContent=t;$('result').className=kind;}
+function controls(){$('connect').disabled=busy||connected||!navigator.usb||!isSecureContext;$('disconnect').disabled=busy||!connected;$('probe').disabled=busy||!connected||!!pending;}
+function crc(a){let c=0;for(const b of a){c^=b<<8;for(let i=0;i<8;i++)c=((c<<1)^((c&0x8000)?0x1021:0))&65535;}return c;}
+function encodePacket(packet){
+  const c=crc(packet), n=packet.length+2;
+  const raw=concat([n>>8,n&255],packet,[c>>8,c&255]);
+  const base=btoa(String.fromCharCode(...raw));
+  return concat([6,9],enc.encode(base),[10]);
+}
+function resetParser(){line=[];frameKind=0;marker=0;body=[];expected=0;}
+function finishFrame(kind,chars){
+  try{
+    const decoded=Uint8Array.from(atob(String.fromCharCode(...chars)),c=>c.charCodeAt(0));
+    if(kind===1){if(decoded.length<2)throw Error('Missing frame length');expected=(decoded[0]<<8)|decoded[1];body=Array.from(decoded.slice(2));}
+    else {if(!expected)return;body.push(...decoded);}
+    if(expected<10||expected>8192||body.length>expected)throw Error('Invalid frame length');
+    if(body.length!==expected)return;
+    const packet=Uint8Array.from(body.slice(0,-2)), received=(body[body.length-2]<<8)|body[body.length-1];
+    body=[];expected=0;
+    if(crc(packet)!==received)throw Error('CRC mismatch');
+    if(packet.length<8||((packet[2]<<8)|packet[3])!==packet.length-8)throw Error('Invalid SMP header length');
+    const op=packet[0]&7, group=(packet[4]<<8)|packet[5], number=packet[6], id=packet[7];
+    log('Valid SMP response: op='+op+' group='+group+' seq='+number+' command='+id+' CBOR='+hex(packet.slice(8)));
+    if(pending&&op===1&&group===1&&number===pending.seq&&id===0){
+      clearTimeout(pending.timer);pending=null;
+      result('Valid matching SMP response received. USB and SMP communication confirmed. Image-list payload logged; not yet decoded.','good');controls();
+    }
+  }catch(e){log('Frame rejected: '+e.message);body=[];expected=0;}
+}
+function receive(bytes){
+  if(bytes.length)log('RX '+bytes.length+' byte(s): '+hex(bytes));
+  for(const b of bytes){
+    if(frameKind){if(b===10){finishFrame(frameKind,line);frameKind=0;line=[];marker=0;}else if(line.length<256){line.push(b);}else{resetParser();}continue;}
+    if(marker===6&&b===9){frameKind=1;line=[];marker=0;continue;}
+    if(marker===4&&b===20){frameKind=2;line=[];marker=0;continue;}
+    marker=(b===6||b===4)?b:0;
+  }
+}
+async function control(d,request,value,index=0){
+  const r=await d.controlTransferOut({requestType:'vendor',recipient:'device',request,value,index});
+  if(r.status!=='ok')throw Error('FTDI request '+request+' failed: '+r.status);
+  log('FTDI control '+request+' value=0x'+value.toString(16)+' index='+index+' OK');
+}
+async function readLoop(d,epoch,ep,packetSize){
+  try{while(epoch===session&&connected){
+    const r=await d.transferIn(ep,packetSize);
+    if(epoch!==session)return;
+    if(r.status!=='ok')throw Error('USB read: '+r.status);
+    if(r.data&&r.data.byteLength>=2){
+      const a=new Uint8Array(r.data.buffer,r.data.byteOffset,r.data.byteLength);
+      if(a[1]&0x1e)log('FTDI UART line status: 0x'+a[1].toString(16));
+      receive(a.slice(2));
+    }
+  }}catch(e){if(epoch===session&&connected){log('Read stopped: '+e.message);await disconnect();status('Read failed — reconnect','bad');}}
+}
+let outEndpoint=0;
+async function connect(){
+  if(busy||connected)return;busy=true;controls();let d;
+  try{
+    if(!isSecureContext||!navigator.usb)throw Error('WebUSB unavailable; use Chrome on Android over HTTPS');
+    d=await navigator.usb.requestDevice({filters:[{vendorId:0x0403,productId:0x6015}]});
+    log('Selected '+(d.productName||'FTDI')+' '+d.vendorId.toString(16)+':'+d.productId.toString(16));
+    await d.open();
+    if(!d.configuration)await d.selectConfiguration(d.configurations[0].configurationValue);
+    let choice;
+    for(const i of d.configuration.interfaces)for(const a of i.alternates){
+      const input=a.endpoints.find(e=>e.type==='bulk'&&e.direction==='in');
+      const output=a.endpoints.find(e=>e.type==='bulk'&&e.direction==='out');
+      if(input&&output&&a.interfaceClass===255&&!choice)choice={i,a,input,output};
+    }
+    if(!choice)throw Error('FTDI vendor bulk interface not found');
+    const {i,a,input,output}=choice;
+    await d.claimInterface(i.interfaceNumber);
+    if(i.alternate.alternateSetting!==a.alternateSetting)await d.selectAlternateInterface(i.interfaceNumber,a.alternateSetting);
+    log('Claimed interface '+i.interfaceNumber+' IN '+input.endpointNumber+' OUT '+output.endpointNumber+' packet '+input.packetSize);
+    // FT-X single-channel device: baud divisor 26, approximately 115384 baud.
+    await control(d,0,0); // SIO reset (USB-UART bridge, not target reset)
+    await control(d,3,26); // 115200 baud
+    await control(d,4,8); // 8 data bits, no parity, 1 stop
+    await control(d,2,0); // no flow control
+    await control(d,9,2); // latency timer 2 ms
+    await control(d,0,1);await control(d,0,2); // purge bridge RX/TX
+    device=d;outEndpoint=output.endpointNumber;connected=true;resetParser();
+    status('Connected — FTDI interface configured','good');result('Ready for bootloader test.');
+    log('USB configured. Enter DFU mode, then press Test Bootloader.');
+    const epoch=++session;void readLoop(d,epoch,input.endpointNumber,input.packetSize);
+  }catch(e){log('Connect failed: '+e.name+': '+e.message);status('Connection failed','bad');if(d&&d.opened)try{await d.close();}catch{}}
+  finally{busy=false;controls();}
+}
+async function disconnect(){
+  ++session;connected=false;busy=true;controls();
+  if(pending){clearTimeout(pending.timer);pending=null;}
+  const d=device;device=null;resetParser();
+  try{if(d&&d.opened)await d.close();}catch(e){log('Close: '+e.message);}
+  finally{busy=false;status('Disconnected');log('Disconnected');controls();}
+}
+async function probe(){
+  if(!connected||busy||pending)return;
+  const number=seq++&255, epoch=session,d=device;
+  // SMP v1 READ, group 1 (image management), command 0 (image state), empty CBOR map.
+  const packet=Uint8Array.of(0,0,0,1,0,1,number,0,0xa0);
+  const wire=encodePacket(packet);
+  pending={seq:number,timer:setTimeout(()=>{pending=null;result('No matching SMP reply within 8 seconds. Recheck DFU/RESET sequence and retry.','bad');log('Probe timeout');controls();},8000)};
+  controls();result('Waiting for bootloader response…');log('TX image-list request: '+hex(wire));
+  try{const r=await d.transferOut(outEndpoint,wire);if(r.status!=='ok'||r.bytesWritten!==wire.length)throw Error('Incomplete USB write');log('USB write completed');}
+  catch(e){if(epoch===session){if(pending)clearTimeout(pending.timer);pending=null;result('USB write failed: '+e.message,'bad');log(e.message);controls();}}
+}
+$('connect').onclick=connect;$('disconnect').onclick=disconnect;$('probe').onclick=probe;
+$('clear').onclick=()=>{$('log').textContent='';};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('log').textContent);$('copy').textContent='Copied';setTimeout(()=>$('copy').textContent='Copy Log',1200);}catch{const r=document.createRange();r.selectNodeContents($('log'));const s=getSelection();s.removeAllRanges();s.addRange(r);log('Clipboard unavailable; select and copy the log manually.');}};
+if(navigator.usb)navigator.usb.addEventListener('disconnect',e=>{if(e.device===device){log('USB unplugged');void disconnect();}});
+const selfTest=crc(enc.encode('123456789'))===0x31c3;
+$('support').textContent='Secure context: '+(isSecureContext?'yes':'no')+' · WebUSB: '+(navigator.usb?'available':'unavailable')+' · CRC self-test: '+(selfTest?'passed':'FAILED');
+log('Browser: '+navigator.userAgent);log($('support').textContent);
+controls();if(!selfTest){$('connect').disabled=true;status('Internal self-test failed','bad');}
+</script>
+</body>
+</html>
