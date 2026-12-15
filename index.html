@@ -23,7 +23,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 </style>
 </head>
 <body>
-<h1>XM126 Web Flasher</h1><small>v0.5.0 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
+<h1>XM126 Web Flasher</h1><small>v0.5.1 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
 <nav aria-label="Application mode" style="display:flex;gap:8px;margin:12px 0"><button id="tabFlasher" class="primary" aria-pressed="true">USB Flasher</button><button id="tabMonitor" aria-pressed="false">Bluetooth Monitor</button></nav>
 <div id="flasherPanel"><section><h2>1. USB connection</h2>
 <p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open directly in Edge or Chrome for Android (not an embedded browser).</p>
@@ -62,20 +62,20 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 </div>
 <p id="btAge">No measurement received.</p><p id="btRaw" class="muted" style="font:12px ui-monospace,monospace;overflow-wrap:anywhere"></p>
 <p class="muted">Volume uses the current firmware's tank geometry, not your test bucket. Distance is the filtered firmware measurement. Raw frames are available below in Radar diagnostics.</p></section>
-<section><h2>Radar distance history (inches)</h2>
+<section><h2>Chosen radar distance history <span id="historySource" class="muted" style="font-size:.75em"></span></h2>
 <svg id="btGraph" viewBox="0 0 640 230" role="img" aria-label="Radar distance over time" style="width:100%;height:auto;min-height:130px"></svg>
 <p id="btStats" class="muted"></p>
 <button id="btCsv" disabled>Export CSV</button><button id="btClear" disabled>Clear History</button>
-<div style="overflow:auto;max-height:280px"><table class="monitorTable"><thead><tr><th>Time</th><th>Distance (in)</th><th>mm</th><th>V</th><th>°F</th><th>dBm</th><th>Packet</th></tr></thead><tbody id="btRows"></tbody></table></div>
-<p class="muted">History is held in this browser tab (up to 5,000 unique measurements total). Export before closing or refreshing. Repeated packets update signal strength but do not add duplicate graph points.</p></section>
+<div style="overflow:auto;max-height:280px"><table class="monitorTable"><thead><tr><th>Time</th><th>Distance (in)</th><th>mm</th><th>V</th><th>°F</th><th>dBm</th><th>Packet / batch</th></tr></thead><tbody id="btRows"></tbody></table></div>
+<p class="muted">History is held in this tab. During diagnostics this graph shows the firmware’s filtered chosen distance by batch (six raw frames per point); otherwise it shows BTHome readings. The two histories are kept separate. Export before refreshing.</p></section>
 <section><h2>Radar diagnostics (RV test firmware 0.6+)</h2>
 <p>Connect directly to the sensor to read the six raw frames behind each filtered result. Normal BTHome scanning stops while this diagnostic connection is active. Detector settings below can be changed and recalibrated without reflashing.</p>
 <button id="diagConnect" class="primary">Connect for Diagnostics</button><button id="diagDisconnect" disabled>Disconnect Diagnostics</button>
 <p id="diagStatus" role="status">Disconnected. Flash RV test firmware 0.6 first.</p>
 <p id="diagConfig" class="muted">Connect to read the active detector settings.</p>
 <details open><summary><b>Detector settings</b></summary>
-<form id="cfgForm"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0"><label style="display:grid;gap:3px">Start (mm)<input type="number" id="cfg_start" min="0" max="3050" step="1" value="30"></label>
-<label style="display:grid;gap:3px">End (mm)<input type="number" id="cfg_end" min="50" max="3100" step="1" value="3100"></label>
+<form id="cfgForm"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0"><label style="display:grid;gap:3px">Start (mm)<input type="number" id="cfg_start" min="0" max="3050" step="1" value="30"><small id="cfgStartIn" class="muted">1.18 in</small></label>
+<label style="display:grid;gap:3px">End (mm)<input type="number" id="cfg_end" min="50" max="3100" step="1" value="3100"><small id="cfgEndIn" class="muted">122.05 in</small></label>
 <label style="display:grid;gap:3px">Maximum step length<select id="cfg_step"><option value="0">Automatic</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="24">24</option></select></label>
 <label style="display:grid;gap:3px">Maximum profile<select id="cfg_profile"><option value="1">1 (highest resolution)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5 (highest gain)</option></select></label>
 <label style="display:grid;gap:3px">Peak sorting<select id="cfg_sort"><option value="1">Strongest</option><option value="0">Closest</option></select></label>
@@ -91,15 +91,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 <button id="cfgApply" type="submit" class="primary" disabled>Apply Settings</button><button id="cfgRead" type="button" disabled>Read Active Settings</button><button id="cfgDefaults" type="button" disabled>Load Defaults</button>
 <p id="cfgStatus" role="status">Not connected.</p></form></details>
 <p id="diagSummary" class="muted">No diagnostic batch received.</p>
-<label for="diagFrame">Raw frame: </label><select id="diagFrame"><option value="all">All frames</option></select> <label for="diagRange">Graph range: </label><select id="diagRange"><option value="3100">Full (3100 mm)</option><option value="300">0–300 mm</option><option value="600">0–600 mm</option><option value="1200">0–1200 mm</option></select><p id="diagGraphNote" class="muted"></p>
-<svg id="diagGraph" viewBox="0 0 640 270" role="img" aria-label="Radar detected peak strength versus distance" style="width:100%;height:auto;min-height:160px"></svg>
+<label for="diagFrame">Raw frame: </label><select id="diagFrame"><option value="all">All frames</option></select> <label for="diagRange">Graph range: </label><select id="diagRange"><option value="3100">Full (122.05 in / 3100 mm)</option><option value="300">0–11.81 in / 300 mm</option><option value="600">0–23.62 in / 600 mm</option><option value="1200">0–47.24 in / 1200 mm</option></select><p id="diagGraphNote" class="muted"></p>
+<svg id="diagGraph" viewBox="0 0 640 290" role="img" aria-label="Radar detected peak strength versus distance" style="width:100%;height:auto;min-height:160px"></svg>
 <p class="muted">Filled green circles = selected raw peaks; hollow circles = other detected peaks. These are detected reflectors, not the continuous amplitude or CFAR threshold curve.</p>
 <div style="overflow:auto;max-height:320px"><table class="monitorTable"><thead><tr><th>Frame</th><th>Rank</th><th>Distance mm</th><th>Distance in</th><th>Strength dB</th><th>Selected</th><th>Flags</th></tr></thead><tbody id="diagRows"></tbody></table></div>
 <button id="diagCsv" disabled>Export Peak CSV</button><button id="diagClear" disabled>Clear Peak History</button>
 <h3>Raw radar amplitude (last frame of batch)</h3>
 <label><input id="curveAuto" type="checkbox" checked> Read raw amplitude automatically</label> <button id="curveFetch" disabled>Read Raw Curve</button>
 <p id="curveStatus" role="status">No curve received.</p>
-<svg id="curveGraph" viewBox="0 0 640 270" role="img" aria-label="Raw radar IQ magnitude versus distance" style="width:100%;height:auto;min-height:160px"></svg>
+<svg id="curveGraph" viewBox="0 0 640 290" role="img" aria-label="Raw radar IQ magnitude versus distance" style="width:100%;height:auto;min-height:160px"></svg>
 <p class="muted">Actual IQ magnitude of the first sweep of the SDK's last measurement, grouped by subsweep. Vertical markers show detected peaks from the sixth frame (green = selected). This is not the filtered detector amplitude or its internal threshold curve. Uses the graph range selector above.</p>
 <button id="curveCsv" disabled>Export Raw Amplitude CSV</button>
 <p class="muted">Each CSV row is one detected peak (or an empty frame); includes filtered distance, flags, sequence, frame, selected index and detector settings. Up to 2,000 batches retained in this tab. Sequence gaps are reported, not invented.</p>
@@ -471,6 +471,7 @@ function onAdvertisement(e){
 }
 async function startScan(){
  if(starting||scan||watch)return;
+ diagViewId=null;render();
  const epoch=++generation;starting=true;capabilities();el('btStatus').textContent='Requesting scan permission…';
  try{
   const s=await bt.requestLEScan({acceptAllAdvertisements:true,keepRepeatedDevices:true});
@@ -481,6 +482,7 @@ async function startScan(){
 }
 async function startWatch(){
  if(starting||scan||watch)return;
+ diagViewId=null;render();
  const epoch=++generation;starting=true;capabilities();el('btStatus').textContent='Select XM126 Tank during its connectable window. Reset the sensor if necessary.';
  try{
   const device=await bt.requestDevice({filters:[{namePrefix:'XM126'}],optionalServices:[uuid]});
@@ -504,23 +506,47 @@ function graph(rows){
  const g=el('btGraph');g.replaceChildren();
  const points=rows.filter(r=>Number.isFinite(r.distance));
  if(!points.length){g.append(node('text',{x:320,y:110,'text-anchor':'middle',fill:'currentColor'},'No valid distance measurements yet'));return;}
- const x0=54,x1=622,y0=18,y1=190;
- const minT=points[0].ts,maxT=Math.max(minT+1000,points[points.length-1].ts);
+ const x0=60,x1=578,y0=25,y1=190;
+ const minT=rows[0].ts,maxT=Math.max(minT+1000,rows[rows.length-1].ts);
  let lo=Math.min(...points.map(r=>r.distance/25.4)),hi=Math.max(...points.map(r=>r.distance/25.4));
  const padding=Math.max(.25,(hi-lo)*.1);lo=Math.max(0,lo-padding);hi+=padding;
  const x=r=>x0+(r.ts-minT)/(maxT-minT)*(x1-x0),y=r=>y1-(r.distance/25.4-lo)/(hi-lo)*(y1-y0);
- for(let i=0;i<=4;i++){const yy=y1-i*(y1-y0)/4;g.append(node('line',{x1:x0,y1:yy,x2:x1,y2:yy,stroke:'currentColor',opacity:.15}),node('text',{x:x0-7,y:yy+4,'text-anchor':'end','font-size':12,fill:'currentColor'},(lo+(hi-lo)*i/4).toFixed(2)));}
- g.append(node('polyline',{points:points.map(r=>x(r)+','+y(r)).join(' '),fill:'none',stroke:'#2683cd','stroke-width':2}));
- for(const r of points.slice(-500)){const c=node('circle',{cx:x(r),cy:y(r),r:3,fill:'#2683cd'});c.append(node('title',{},new Date(r.ts).toLocaleTimeString()+' · '+(r.distance/25.4).toFixed(2)+' in'));g.append(c);}
- g.append(node('text',{x:x0,y:215,'font-size':12,fill:'currentColor'},new Date(minT).toLocaleTimeString()),node('text',{x:x1,y:215,'text-anchor':'end','font-size':12,fill:'currentColor'},new Date(points[points.length-1].ts).toLocaleTimeString()));
+ g.append(node('text',{x:x0-7,y:13,'text-anchor':'end','font-size':11,fill:'currentColor'},'in'),node('text',{x:x1+7,y:13,'font-size':11,fill:'currentColor'},'mm'));
+ for(let i=0;i<=4;i++){const yy=y1-i*(y1-y0)/4,val=lo+(hi-lo)*i/4;g.append(node('line',{x1:x0,y1:yy,x2:x1,y2:yy,stroke:'currentColor',opacity:.15}),node('text',{x:x0-7,y:yy+4,'text-anchor':'end','font-size':12,fill:'currentColor'},val.toFixed(2)),node('text',{x:x1+7,y:yy+4,'font-size':12,fill:'currentColor'},(val*25.4).toFixed(1)));}
+ let segment=[];const flush=()=>{if(segment.length>1)g.append(node('polyline',{points:segment.map(r=>x(r)+','+y(r)).join(' '),fill:'none',stroke:'#2683cd','stroke-width':2}));segment=[];};
+ for(const r of rows){if(Number.isFinite(r.distance)){if(segment.length&&r.configKey!==segment[segment.length-1].configKey)flush();segment.push(r);}else flush();}flush();
+ for(const r of points.slice(-500)){const c=node('circle',{cx:x(r),cy:y(r),r:3,fill:'#2683cd'});c.append(node('title',{},new Date(r.ts).toLocaleTimeString()+' · '+(r.distance/25.4).toFixed(2)+' in / '+r.distance+' mm'+(r.seq!==undefined?' · batch '+r.seq:'')));g.append(c);}
+ g.append(node('text',{x:x0,y:215,'font-size':12,fill:'currentColor'},new Date(minT).toLocaleTimeString()),node('text',{x:x1,y:215,'text-anchor':'end','font-size':12,fill:'currentColor'},new Date(rows[rows.length-1].ts).toLocaleTimeString()));
+}
+function diagChosenRows(){return diagHistory.filter(b=>b.id===diagViewId).map(b=>({ts:b.ts,distance:b.filtered,seq:b.seq,configKey:JSON.stringify(b.config),batch:b}));}
+function renderDiagChosen(){
+ const rows=diagChosenRows(),r=rows[rows.length-1],valid=rows.filter(x=>Number.isFinite(x.distance)).map(x=>x.distance/25.4);
+ el('historySource').textContent='· diagnostics';el('btSource').textContent='· diagnostics';
+ el('btIn').textContent=Number.isFinite(r?.distance)?fmt(r.distance/25.4,2)+' in':'—';
+ el('btMm').textContent=Number.isFinite(r?.distance)?fmt(r.distance)+' mm':'— mm';
+ for(const id of ['btBattery','btVoltage','btTemp','btRssi','btVolume'])el(id).textContent='—';
+ el('btPacket').textContent=r?'Batch '+r.seq:'—';el('btRaw').textContent='Direct diagnostics: battery, RSSI and volume are not included in the diagnostic snapshot.';
+ age();graph(rows);
+ el('btStats').textContent=rows.length+' diagnostic batches · '+(rows.length-valid.length)+' without valid distance'+(valid.length?' · min '+Math.min(...valid).toFixed(2)+' in · max '+Math.max(...valid).toFixed(2)+' in · avg '+(valid.reduce((a,b)=>a+b,0)/valid.length).toFixed(2)+' in':'');
+ const body=el('btRows');body.replaceChildren();
+ for(const row of rows.slice(-100).reverse()){const tr=document.createElement('tr');for(const value of [new Date(row.ts).toLocaleTimeString(),fmt(Number.isFinite(row.distance)?row.distance/25.4:null,2),fmt(row.distance),'—','—','—',row.seq]){const td=document.createElement('td');td.textContent=value;tr.append(td);}body.append(tr);}
+ el('btCsv').disabled=!rows.length;el('btClear').disabled=!rows.length;
+}
+function exportChosen(){
+ const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"',lines=[['timestamp','sensor_id','batch_sequence','distance_mm','distance_in',...diagSettingNames]];
+ for(const r of diagChosenRows())lines.push([new Date(r.ts).toISOString(),r.batch.id,r.seq,r.distance,Number.isFinite(r.distance)?(r.distance/25.4).toFixed(4):'',...diagSettings(r.batch.config)]);
+ const url=URL.createObjectURL(new Blob([lines.map(r=>r.map(q).join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='xm126-chosen-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function age(){
+ if(diagViewId!==null){const b=diagChosenRows().at(-1);el('btAge').textContent=b?'Diagnostic batch '+new Date(b.ts).toLocaleTimeString()+' · '+Math.floor((Date.now()-b.ts)/1000)+' sec ago'+(!diagDevice?' · disconnected':''):'Waiting for diagnostic readings.';return;}
  const r=devices.get(selected)?.last;
  if(!r){el('btAge').textContent='No measurement received.';return;}
  const s=Math.floor((Date.now()-r.ts)/1000);
  el('btAge').textContent=(r.source==='manual'?'Imported ':'Last packet ')+new Date(r.ts).toLocaleTimeString()+' · '+(s<60?s+' sec':Math.floor(s/60)+' min '+s%60+' sec')+' ago'+(s>120?' · waiting for next burst':'');
 }
 function render(){
+ if(diagViewId!==null){renderDiagChosen();return;}
+ el('historySource').textContent='· BTHome';
  const r=devices.get(selected)?.last,rows=history.filter(x=>x.id===selected);
  el('btSource').textContent=r?'· '+r.source:'';
  el('btIn').textContent=r&&Number.isFinite(r.distance)?fmt(r.distance/25.4,2)+' in':'—';
@@ -539,6 +565,7 @@ function render(){
  el('btCsv').disabled=!history.length;el('btClear').disabled=!history.length;
 }
 function csv(){
+ if(diagViewId!==null){exportChosen();return;}
  const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
  const lines=[['timestamp','source','sensor_id','name','packet_id','distance_mm','distance_in','battery_pct','voltage_v','temperature_c','temperature_f','rssi_dbm','volume_l','raw_fcd2']];
  for(const r of history)lines.push([new Date(r.ts).toISOString(),r.source,r.id,r.name,r.packet,r.distance,Number.isFinite(r.distance)?(r.distance/25.4).toFixed(4):'',r.battery,r.voltage,r.tempC,Number.isFinite(r.tempC)?(r.tempC*1.8+32).toFixed(2):'',r.rssi,r.volume,r.raw]);
@@ -548,6 +575,7 @@ function csv(){
 // Dedicated read-only GATT service; does not change the BTHome wire format.
 const diagService='c9c9b3ec-1cee-4f9e-b62c-9d8f6a1b6f10',diagCharacteristic='c9c9b3ec-1cee-4f9e-b62c-9d8f6a1b6f11';
 let diagDevice=null,diagChar=null,diagEpoch=0,diagTimer=null,diagBusy=false,diagHistory=[],diagLast=null,diagSeq=null,diagMissed=0;
+let diagViewId=null;
 let configChar=null,curveChar=null,diagIO=false,diagApplying=false,configRevision=null,configStatus=null,curveHistory=[],curveLast=null,curveRequested=false;
 const configUuid='c9c9b3ec-1cee-4f9e-b62c-9d8f6a1b6f12',curveUuid='c9c9b3ec-1cee-4f9e-b62c-9d8f6a1b6f13';
 const cfgDefault={start:30,end:3100,step:1,profile:1,sort:1,method:3,quality:35,sensitivity:1,amp:100,strength:0,frames:50,shape:1,leak:0};
@@ -582,8 +610,9 @@ function encodeConfig(c){
  v.setUint8(6,c.profile);v.setUint8(7,c.sort);v.setUint8(8,c.method);v.setUint8(9,c.shape);v.setUint8(10,c.leak);
  v.setInt16(12,Math.round(c.quality*100),true);v.setUint16(14,Math.round(c.sensitivity*1000),true);v.setUint16(16,c.amp,true);v.setInt16(18,Math.round(c.strength*100),true);v.setUint16(20,c.frames,true);return a;
 }
-function showConfig(c){for(const k of Object.keys(cfgDefault))el('cfg_'+k).value=c[k];}
-function describeConfig(c){return (c.sort?'Strongest':'Closest')+' · '+c.start+'–'+c.end+' mm · profile '+c.profile+' · step '+(c.step||'auto')+' · '+methods[c.method]+' · quality '+c.quality+' dB · sensitivity '+c.sensitivity;}
+function updateRangeInches(){for(const [field,id] of [['start','cfgStartIn'],['end','cfgEndIn']]){const v=el('cfg_'+field).value;el(id).textContent=v===''?'— in':(Number(v)/25.4).toFixed(2)+' in';}}
+function showConfig(c){for(const k of Object.keys(cfgDefault))el('cfg_'+k).value=c[k];updateRangeInches();}
+function describeConfig(c){return (c.sort?'Strongest':'Closest')+' · '+(c.start/25.4).toFixed(2)+'–'+(c.end/25.4).toFixed(2)+' in ('+c.start+'–'+c.end+' mm) · profile '+c.profile+' · step '+(c.step||'auto')+' · '+methods[c.method]+' · quality '+c.quality+' dB · sensitivity '+c.sensitivity;}
 async function readConfig(force=false){
  const v=await configChar.readValue();if(v.byteLength!==28)throw Error('Invalid settings response');
  const c=decodeConfig(v),state=v.getUint8(24),revision=v.getUint16(26,true);
@@ -613,10 +642,10 @@ function curveRender(){
  el('curveStatus').textContent='Batch '+b.seq+' · '+b.points.length+' raw points · '+b.points.filter(p=>p.mm<0||p.mm>xmax).length+' outside plot · '+(b.flags&1?'TRUNCATED · ':'')+(b.flags&2?'SATURATED · ':'')+(b.flags&4?'DELAYED · ':'')+'first sweep';
  if(!points.length){g.append(node('text',{x:320,y:130,'text-anchor':'middle',fill:'currentColor'},'No samples in graph range'));return;}
  const L=60,R=622,T=18,B=230,max=Math.max(1,...points.map(p=>p.amp)),x=mm=>L+mm/xmax*(R-L),y=amp=>B-amp/max*(B-T);
- for(let i=0;i<=5;i++){const yy=y(max*i/5),xx=x(xmax*i/5);g.append(node('line',{x1:L,y1:yy,x2:R,y2:yy,stroke:'currentColor',opacity:.14}),node('text',{x:L-5,y:yy+4,'text-anchor':'end',fill:'currentColor','font-size':11},Math.round(max*i/5)),node('line',{x1:xx,y1:T,x2:xx,y2:B,stroke:'currentColor',opacity:.1}),node('text',{x:xx,y:B+17,'text-anchor':'middle',fill:'currentColor','font-size':11},Math.round(xmax*i/5)));}
+ for(let i=0;i<=5;i++){const yy=y(max*i/5),xx=x(xmax*i/5);g.append(node('line',{x1:L,y1:yy,x2:R,y2:yy,stroke:'currentColor',opacity:.14}),node('text',{x:L-5,y:yy+4,'text-anchor':'end',fill:'currentColor','font-size':11},Math.round(max*i/5)),node('line',{x1:xx,y1:T,x2:xx,y2:B,stroke:'currentColor',opacity:.1}),node('text',{x:xx,y:B+17,'text-anchor':'middle',fill:'currentColor','font-size':11},(xmax*i/5/25.4).toFixed(1)),node('text',{x:xx,y:B+31,'text-anchor':'middle',fill:'currentColor','font-size':10},Math.round(xmax*i/5)));}
  const colors=['#2563eb','#9333ea','#ea580c','#0891b2'];for(let sub=0;sub<4;sub++){const pp=points.filter(p=>p.sub===sub);if(pp.length)g.append(node('polyline',{points:pp.map(p=>x(p.mm)+','+y(p.amp)).join(' '),stroke:colors[sub],fill:'none','stroke-width':1.6}));}
  for(const p of b.peaks||[])if(p.mm!==null&&p.mm>=0&&p.mm<=xmax)g.append(node('line',{x1:x(p.mm),y1:T,x2:x(p.mm),y2:B,stroke:p.selected?'#16a34a':'currentColor','stroke-dasharray':'4 3',opacity:.65}));
- g.append(node('text',{x:341,y:266,'text-anchor':'middle',fill:'currentColor','font-size':12},'Distance (mm)'),node('text',{transform:'translate(13 125) rotate(-90)','text-anchor':'middle',fill:'currentColor','font-size':12},'Raw IQ magnitude'));
+ g.append(node('text',{x:341,y:282,'text-anchor':'middle',fill:'currentColor','font-size':12},'Distance (in / mm)'),node('text',{transform:'translate(13 125) rotate(-90)','text-anchor':'middle',fill:'currentColor','font-size':12},'Raw IQ magnitude'));
 }
 async function readCurve(epoch,batch){
  const points=[];let seq,total,flags;
@@ -635,8 +664,8 @@ async function readCurve(epoch,batch){
  curveLast={seq,points,flags,ts:batch.ts,id:batch.id,config:batch.config,peaks:batch.frames[5].peaks};curveHistory.push(curveLast);if(curveHistory.length>100)curveHistory.shift();curveRender();diagControls();
 }
 function curveExport(){
- const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"',lines=[['timestamp','sensor_id','batch_sequence','distance_mm','raw_iq_magnitude','subsweep','profile','flags',...diagSettingNames]];
- for(const b of curveHistory)for(const p of b.points)lines.push([new Date(b.ts).toISOString(),b.id,b.seq,p.mm,p.amp,p.sub,p.profile,b.flags,...diagSettings(b.config)]);
+ const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"',lines=[['timestamp','sensor_id','batch_sequence','distance_mm','distance_in','raw_iq_magnitude','subsweep','profile','flags',...diagSettingNames]];
+ for(const b of curveHistory)for(const p of b.points)lines.push([new Date(b.ts).toISOString(),b.id,b.seq,p.mm,(p.mm/25.4).toFixed(4),p.amp,p.sub,p.profile,b.flags,...diagSettings(b.config)]);
  const url=URL.createObjectURL(new Blob([lines.map(r=>r.map(quote).join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='xm126-raw-amplitude-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function diagControls(){
@@ -664,16 +693,16 @@ function diagRender(){
  let min=Math.floor((Math.min(...points.map(p=>p.db))-2)/5)*5,max=Math.ceil((Math.max(...points.map(p=>p.db))+2)/5)*5;if(max<=min)max=min+5;
  const x=d=>left+d/xMax*(right-left),y=d=>bottom-(d-min)/(max-min)*(bottom-top);
  for(let i=0;i<=5;i++){const val=min+(max-min)*i/5,yy=y(val);g.append(node('line',{x1:left,y1:yy,x2:right,y2:yy,stroke:'currentColor',opacity:.17}),node('text',{x:left-7,y:yy+4,'text-anchor':'end',fill:'currentColor','font-size':11},val.toFixed(1)));}
- for(let i=0;i<=5;i++){const val=xMax*i/5,xx=x(val);g.append(node('line',{x1:xx,y1:top,x2:xx,y2:bottom,stroke:'currentColor',opacity:.12}),node('text',{x:xx,y:bottom+17,'text-anchor':'middle',fill:'currentColor','font-size':11},val.toFixed(0)));}
- g.append(node('text',{x:(left+right)/2,y:266,'text-anchor':'middle',fill:'currentColor','font-size':12},'Distance (mm)'),node('text',{transform:'translate(12 125) rotate(-90)','text-anchor':'middle',fill:'currentColor','font-size':12},'Reflector strength (dB)'));
- for(const p of points.sort((a,b)=>Number(a.selected)-Number(b.selected))){const c=node('circle',{cx:x(p.mm),cy:y(p.db),r:p.selected?5:4,fill:p.selected?'#16a34a':'none',stroke:p.selected?'#16a34a':'currentColor','stroke-width':1.5,opacity:.85});c.append(node('title',{},'Frame '+p.frame+' · '+p.mm+' mm · '+p.db+' dB'+(p.selected?' · selected':'')));g.append(c);}
+ for(let i=0;i<=5;i++){const val=xMax*i/5,xx=x(val);g.append(node('line',{x1:xx,y1:top,x2:xx,y2:bottom,stroke:'currentColor',opacity:.12}),node('text',{x:xx,y:bottom+17,'text-anchor':'middle',fill:'currentColor','font-size':11},(val/25.4).toFixed(1)),node('text',{x:xx,y:bottom+31,'text-anchor':'middle','font-size':10,fill:'currentColor'},val.toFixed(0)));}
+ g.append(node('text',{x:(left+right)/2,y:282,'text-anchor':'middle',fill:'currentColor','font-size':12},'Distance (in / mm)'),node('text',{transform:'translate(12 125) rotate(-90)','text-anchor':'middle',fill:'currentColor','font-size':12},'Reflector strength (dB)'));
+ for(const p of points.sort((a,b)=>Number(a.selected)-Number(b.selected))){const c=node('circle',{cx:x(p.mm),cy:y(p.db),r:p.selected?5:4,fill:p.selected?'#16a34a':'none',stroke:p.selected?'#16a34a':'currentColor','stroke-width':1.5,opacity:.85});c.append(node('title',{},'Frame '+p.frame+' · '+(p.mm/25.4).toFixed(2)+' in / '+p.mm+' mm · '+p.db+' dB'+(p.selected?' · selected':'')));g.append(c);}
  if(b.filtered!==null&&b.filtered<=xMax)g.append(node('line',{x1:x(b.filtered),y1:top,x2:x(b.filtered),y2:bottom,stroke:'#16a34a','stroke-dasharray':'4 4',opacity:.7}));
  diagControls();
 }
 function diagClose(message='Disconnected. Peak history retained.'){
  ++diagEpoch;clearTimeout(diagTimer);diagTimer=null;diagBusy=false;diagChar=null;configChar=null;curveChar=null;diagApplying=false;diagIO=false;configRevision=null;configStatus=null;el('cfgStatus').textContent='Disconnected.';
  const d=diagDevice;diagDevice=null;if(d?.gatt?.connected)d.gatt.disconnect();
- el('diagStatus').textContent=message;diagControls();
+ el('diagStatus').textContent=message;diagControls();render();
 }
 async function diagPoll(epoch){
  if(epoch!==diagEpoch||!diagChar)return;
@@ -688,9 +717,9 @@ async function diagPoll(epoch){
    if(diagSeq!==null&&data.seq>diagSeq+1)diagMissed+=data.seq-diagSeq-1;
    diagSeq=data.seq;data.ts=Date.now();data.id=diagDevice.id;data.name=diagDevice.name||'XM126';diagLast=data;diagHistory.push(data);if(diagHistory.length>2000)diagHistory.shift();
    if(el('diagFrame').options.length!==data.frames.length+1){el('diagFrame').replaceChildren(new Option('All frames','all'),...data.frames.map(f=>new Option('Frame '+f.number,String(f.number))));}
-   diagRender();
+   diagRender();render();
   }
-  if(data&&curveChar&&!diagApplying&&(curveRequested||(fresh&&el('curveAuto').checked))){curveRequested=false;try{await readCurve(epoch,diagLast);}catch(e){el('curveStatus').textContent='Raw curve read failed: '+e.message;}}
+  if(data&&diagLast&&curveChar&&!diagApplying&&(curveRequested||(fresh&&el('curveAuto').checked))){curveRequested=false;try{await readCurve(epoch,diagLast);}catch(e){el('curveStatus').textContent='Raw curve read failed: '+e.message;}}
   if(epoch!==diagEpoch)return;
   el('diagStatus').textContent=data?'Connected · reading diagnostic snapshots':'Connected · waiting for first radar batch';
  }catch(e){
@@ -710,7 +739,7 @@ async function diagConnect(){
   const server=await d.gatt.connect();if(epoch!==diagEpoch){server.disconnect();return;}
   const service=await server.getPrimaryService(diagService),c=await service.getCharacteristic(diagCharacteristic),cc=await service.getCharacteristic(configUuid),rc=await service.getCharacteristic(curveUuid);
   if(epoch!==diagEpoch)return;
-  diagChar=c;configChar=cc;curveChar=rc;diagBusy=false;diagControls();void diagPoll(epoch);
+  diagChar=c;configChar=cc;curveChar=rc;diagViewId=d.id;diagBusy=false;diagControls();render();void diagPoll(epoch);
  }catch(e){if(epoch===diagEpoch)diagClose('Could not connect: '+e.message+' · RV test 0.6 firmware required.');}
 }
 function diagExport(){
@@ -723,7 +752,8 @@ function diagExport(){
  const a=document.createElement('a');a.href=url;a.download='xm126-peaks-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 el('diagConnect').onclick=diagConnect;el('diagDisconnect').onclick=()=>diagClose();el('diagFrame').onchange=diagRender;el('diagRange').onchange=()=>{diagRender();curveRender();};el('diagCsv').onclick=diagExport;
-el('diagClear').onclick=()=>{if(confirm('Clear all diagnostic peak history?')){diagHistory=[];diagLast=null;diagMissed=0;curveHistory=[];curveLast=null;el('curveGraph').replaceChildren();el('curveStatus').textContent='No curve received.';diagRender();}};
+el('diagClear').onclick=()=>{if(confirm('Clear all diagnostic peak history?')){diagHistory=[];diagLast=null;diagMissed=0;curveHistory=[];curveLast=null;el('curveGraph').replaceChildren();el('curveStatus').textContent='No curve received.';diagRender();render();}};
+el('cfg_start').oninput=updateRangeInches;el('cfg_end').oninput=updateRangeInches;
 el('cfgForm').onsubmit=e=>{e.preventDefault();void configAction(true);};el('cfgRead').onclick=()=>void configAction(false);el('cfgDefaults').onclick=()=>showConfig(cfgDefault);el('curveFetch').onclick=()=>{curveRequested=true;el('curveStatus').textContent='Raw curve requested…';};el('curveCsv').onclick=curveExport;
 window.addEventListener('pagehide',()=>diagClose());
 diagControls();
@@ -737,9 +767,9 @@ function switchTab(monitor){
 }
 el('tabFlasher').onclick=()=>switchTab(false);el('tabMonitor').onclick=()=>switchTab(true);
 el('btStart').onclick=startScan;el('btWatch').onclick=startWatch;el('btStop').onclick=stop;
-el('btSensor').onchange=()=>{selected=el('btSensor').value;render();};
-el('btDecode').onclick=()=>{try{ingest('manual','Manual packet',parseInput(el('btPaste').value),null,'manual');selected='manual';refreshSelect();render();el('btDecodeStatus').textContent='Decoded successfully.';}catch(e){el('btDecodeStatus').textContent=e.message;}};
-el('btCsv').onclick=csv;el('btClear').onclick=()=>{if(confirm('Clear all Bluetooth measurement history?')){history=[];duplicates=0;for(const d of devices.values()){d.last=null;d.lastKey=null;d.lastRecordAt=0;}render();}};
+el('btSensor').onchange=()=>{if(diagDevice)return;diagViewId=null;selected=el('btSensor').value;render();};
+el('btDecode').onclick=()=>{try{if(diagDevice)throw Error('Disconnect diagnostics before manual import');diagViewId=null;ingest('manual','Manual packet',parseInput(el('btPaste').value),null,'manual');selected='manual';refreshSelect();render();el('btDecodeStatus').textContent='Decoded successfully.';}catch(e){el('btDecodeStatus').textContent=e.message;}};
+el('btCsv').onclick=csv;el('btClear').onclick=()=>{if(diagViewId!==null){if(confirm('Clear diagnostic batches and their peak/curve history?')){const id=diagViewId;diagHistory=diagHistory.filter(b=>b.id!==id);curveHistory=curveHistory.filter(b=>b.id!==id);if(diagLast?.id===id)diagLast=null;if(curveLast?.id===id){curveLast=null;el('curveGraph').replaceChildren();el('curveStatus').textContent='No curve received.';}diagRender();render();}return;}if(confirm('Clear all Bluetooth measurement history?')){history=[];duplicates=0;for(const d of devices.values()){d.last=null;d.lastKey=null;d.lastRecordAt=0;}render();}};
 if(bt)bt.addEventListener('advertisementreceived',e=>{if(scan)onAdvertisement(e);});
 window.addEventListener('pagehide',()=>{if(scan||watch||starting)stop();});
 setInterval(()=>{if(!el('monitorPanel').hidden){age();if(scan&&!scan.active){scan=null;el('btStatus').textContent='Browser stopped the scan. Press Start Scan to resume.';capabilities();}}},1000);
