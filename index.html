@@ -23,7 +23,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 </style>
 </head>
 <body>
-<h1>XM126 Web Flasher</h1><small>v0.4.0 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
+<h1>XM126 Web Flasher</h1><small>v0.4.1 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
 <nav aria-label="Application mode" style="display:flex;gap:8px;margin:12px 0"><button id="tabFlasher" class="primary" aria-pressed="true">USB Flasher</button><button id="tabMonitor" aria-pressed="false">Bluetooth Monitor</button></nav>
 <div id="flasherPanel"><section><h2>1. USB connection</h2>
 <p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open directly in Edge or Chrome for Android (not an embedded browser).</p>
@@ -74,7 +74,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 <p id="diagStatus" role="status">Disconnected. Flash RV test firmware 0.5 first.</p>
 <p id="diagConfig" class="muted">RV test 0.5: Strongest (first in-range peak), 30–3100 mm, profile 1, max step 1, quality 35, CFAR sensitivity 1.0, planar reflector, leakage cancellation off, median 3 × mean 2, 5 s period.</p>
 <p id="diagSummary" class="muted">No diagnostic batch received.</p>
-<label for="diagFrame">Raw frame: </label><select id="diagFrame"><option value="all">All frames</option></select>
+<label for="diagFrame">Raw frame: </label><select id="diagFrame"><option value="all">All frames</option></select> <label for="diagRange">Graph range: </label><select id="diagRange"><option value="3100">Full (3100 mm)</option><option value="300">0–300 mm</option><option value="600">0–600 mm</option><option value="1200">0–1200 mm</option></select><p id="diagGraphNote" class="muted"></p>
 <svg id="diagGraph" viewBox="0 0 640 270" role="img" aria-label="Radar detected peak strength versus distance" style="width:100%;height:auto;min-height:160px"></svg>
 <p class="muted">Filled green circles = selected raw peaks; hollow circles = other detected peaks. These are detected reflectors, not the continuous amplitude or CFAR threshold curve.</p>
 <div style="overflow:auto;max-height:320px"><table class="monitorTable"><thead><tr><th>Frame</th><th>Rank</th><th>Distance mm</th><th>Distance in</th><th>Strength dB</th><th>Selected</th><th>Flags</th></tr></thead><tbody id="diagRows"></tbody></table></div>
@@ -407,8 +407,8 @@ function capabilities(){
  const direct=!!bt&&typeof bt.requestLEScan==='function';
  const watched=!!bt&&typeof BluetoothDevice!=='undefined'&&typeof BluetoothDevice.prototype.watchAdvertisements==='function';
  el('btCapability').textContent='Secure context: '+(isSecureContext?'yes':'no')+' · Web Bluetooth: '+(bt?'available':'unavailable')+' · LE scan: '+(direct?'available':'unavailable')+' · Device watch: '+(watched?'available':'unavailable')+' · Decoder self-test: '+(selfTest?'passed':'FAILED');
- el('btStart').disabled=starting||!!scan||!!watch||!direct||!selfTest||!isSecureContext;
- el('btWatch').disabled=starting||!!scan||!!watch||!watched||!selfTest||!isSecureContext;
+ el('btStart').disabled=diagBusy||!!diagDevice||starting||!!scan||!!watch||!direct||!selfTest||!isSecureContext;
+ el('btWatch').disabled=diagBusy||!!diagDevice||starting||!!scan||!!watch||!watched||!selfTest||!isSecureContext;
  el('btStop').disabled=!scan&&!watch&&!starting;
  el('btDecode').disabled=!selfTest;
 }
@@ -548,11 +548,11 @@ function parseDiag(v){
 function diagControls(){
  el('diagConnect').disabled=!bt||!isSecureContext||diagBusy||!!diagDevice;
  el('diagDisconnect').disabled=!diagDevice&&!diagBusy;
- el('diagCsv').disabled=!diagHistory.length;el('diagClear').disabled=!diagHistory.length;
+ el('diagCsv').disabled=!diagHistory.length;el('diagClear').disabled=!diagHistory.length;capabilities();
 }
 function diagRender(){
  const b=diagLast,body=el('diagRows'),g=el('diagGraph');body.replaceChildren();g.replaceChildren();
- if(!b){el('diagSummary').textContent='No diagnostic batch received.';diagControls();return;}
+ if(!b){el('diagSummary').textContent='No diagnostic batch received.';el('diagGraphNote').textContent='';diagControls();return;}
  el('diagSummary').textContent='Batch '+b.seq+' · Filtered: '+(b.filtered===null?'No detection':b.filtered+' mm / '+(b.filtered/25.4).toFixed(2)+' in')+' · '+b.frames.length+' raw frames · '+diagHistory.length+' batches recorded · '+diagMissed+' missed (while connected)';
  const choice=el('diagFrame').value,frames=b.frames.filter(f=>choice==='all'||String(f.number)===choice);
  for(const f of frames){
@@ -563,17 +563,17 @@ function diagRender(){
    for(const val of [f.number,p.rank??'—',fmt(p.mm,1),fmt(p.mm===null?null:p.mm/25.4,2),fmt(p.db,2),p.selected?'Yes':'—',flags]){const td=document.createElement('td');td.textContent=val;tr.append(td);}body.append(tr);
   }
  }
- const points=frames.flatMap(f=>f.peaks.filter(p=>p.mm!==null&&p.db!==null).map(p=>({...p,frame:f.number})));
- if(!points.length){g.append(node('text',{x:320,y:130,'text-anchor':'middle',fill:'currentColor'},'No detected peaks'));diagControls();return;}
+ const allPoints=frames.flatMap(f=>f.peaks.filter(p=>p.mm!==null&&p.db!==null).map(p=>({...p,frame:f.number})));const chosenRange=Number(el('diagRange').value),xMax=chosenRange===3100?Math.max(3100,...allPoints.map(p=>p.mm)):chosenRange;const points=allPoints.filter(p=>p.mm<=xMax);el('diagGraphNote').textContent=allPoints.length-points.length?(allPoints.length-points.length)+' peaks outside graph zoom; all remain in the table.':'';
+ if(!points.length){g.append(node('text',{x:320,y:130,'text-anchor':'middle',fill:'currentColor'},allPoints.length?'No peaks in selected graph range':'No detected peaks'));diagControls();return;}
  // Keep a fixed full-range horizontal scale, so changing water levels remain comparable.
- const left=54,right=622,top=18,bottom=230,xMax=Math.max(3100,...points.map(p=>p.mm));
+ const left=54,right=622,top=18,bottom=230;
  let min=Math.floor((Math.min(...points.map(p=>p.db))-2)/5)*5,max=Math.ceil((Math.max(...points.map(p=>p.db))+2)/5)*5;if(max<=min)max=min+5;
  const x=d=>left+d/xMax*(right-left),y=d=>bottom-(d-min)/(max-min)*(bottom-top);
  for(let i=0;i<=5;i++){const val=min+(max-min)*i/5,yy=y(val);g.append(node('line',{x1:left,y1:yy,x2:right,y2:yy,stroke:'currentColor',opacity:.17}),node('text',{x:left-7,y:yy+4,'text-anchor':'end',fill:'currentColor','font-size':11},val.toFixed(1)));}
  for(let i=0;i<=5;i++){const val=xMax*i/5,xx=x(val);g.append(node('line',{x1:xx,y1:top,x2:xx,y2:bottom,stroke:'currentColor',opacity:.12}),node('text',{x:xx,y:bottom+17,'text-anchor':'middle',fill:'currentColor','font-size':11},val.toFixed(0)));}
  g.append(node('text',{x:(left+right)/2,y:266,'text-anchor':'middle',fill:'currentColor','font-size':12},'Distance (mm)'),node('text',{transform:'translate(12 125) rotate(-90)','text-anchor':'middle',fill:'currentColor','font-size':12},'Reflector strength (dB)'));
  for(const p of points.sort((a,b)=>Number(a.selected)-Number(b.selected))){const c=node('circle',{cx:x(p.mm),cy:y(p.db),r:p.selected?5:4,fill:p.selected?'#16a34a':'none',stroke:p.selected?'#16a34a':'currentColor','stroke-width':1.5,opacity:.85});c.append(node('title',{},'Frame '+p.frame+' · '+p.mm+' mm · '+p.db+' dB'+(p.selected?' · selected':'')));g.append(c);}
- if(b.filtered!==null)g.append(node('line',{x1:x(b.filtered),y1:top,x2:x(b.filtered),y2:bottom,stroke:'#16a34a','stroke-dasharray':'4 4',opacity:.7}));
+ if(b.filtered!==null&&b.filtered<=xMax)g.append(node('line',{x1:x(b.filtered),y1:top,x2:x(b.filtered),y2:bottom,stroke:'#16a34a','stroke-dasharray':'4 4',opacity:.7}));
  diagControls();
 }
 function diagClose(message='Disconnected. Peak history retained.'){
@@ -621,7 +621,7 @@ function diagExport(){
  const blob=new Blob([lines.map(r=>r.map(q).join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
  const a=document.createElement('a');a.href=url;a.download='xm126-peaks-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-el('diagConnect').onclick=diagConnect;el('diagDisconnect').onclick=()=>diagClose();el('diagFrame').onchange=diagRender;el('diagCsv').onclick=diagExport;
+el('diagConnect').onclick=diagConnect;el('diagDisconnect').onclick=()=>diagClose();el('diagFrame').onchange=diagRender;el('diagRange').onchange=diagRender;el('diagCsv').onclick=diagExport;
 el('diagClear').onclick=()=>{if(confirm('Clear all diagnostic peak history?')){diagHistory=[];diagLast=null;diagMissed=0;diagRender();}};
 window.addEventListener('pagehide',()=>diagClose());
 diagControls();
