@@ -23,7 +23,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 </style>
 </head>
 <body>
-<h1>XM126 Web Flasher</h1><small>v0.5.1 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
+<h1>XM126 Web Flasher</h1><small>v0.5.2 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
 <nav aria-label="Application mode" style="display:flex;gap:8px;margin:12px 0"><button id="tabFlasher" class="primary" aria-pressed="true">USB Flasher</button><button id="tabMonitor" aria-pressed="false">Bluetooth Monitor</button></nav>
 <div id="flasherPanel"><section><h2>1. USB connection</h2>
 <p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open directly in Edge or Chrome for Android (not an embedded browser).</p>
@@ -36,7 +36,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 <p id="result" role="status">Not tested.</p></section>
 <section><h2>3. Signed firmware upload</h2>
 <p>Select the XM126 <code>.signed.bin</code> application image. Do not use merged.hex or the BLE DFU zip. Serial recovery normally overwrites the primary application slot; keep USB connected and the browser in the foreground. Do not reset until verified.</p>
-<input id="file" type="file" accept=".bin,application/octet-stream"><p id="fileInfo">No image selected.</p>
+<input id="file" type="file" accept=".bin,application/octet-stream"><button id="loadFile" type="button">Load / Validate Image</button><p id="fileInfo" role="status">No image selected.</p>
 <label><input id="confirm" type="checkbox"> I confirm this signed image was built for the XM126 and may replace its current firmware.</label><br>
 <button id="flash" class="primary" disabled>Flash Firmware</button><button id="stop" disabled>Stop After Current Request</button><button id="reset" disabled>Reset Device</button>
 <p><progress id="progress" value="0" max="100" style="width:100%"></progress></p><p id="uploadStatus" role="status">Waiting for a successful bootloader test and a signed image.</p></section>
@@ -114,7 +114,7 @@ const $=id=>document.getElementById(id);
 const enc=new TextEncoder();
 let device=null, session=0, busy=false, connected=false, pending=null, seq=0;
 let line=[], frameKind=0, marker=0, body=[], expected=0;
-let firmware=null, probed=false, verified=false, uploading=false, stopRequested=false, fileEpoch=0, lastStatus=-1, selfTest=false;
+let firmware=null, probed=false, recovery=false, verified=false, uploading=false, stopRequested=false, fileEpoch=0, lastStatus=-1, selfTest=false, fileReading=false;
 const hex=a=>Array.from(a,b=>b.toString(16).padStart(2,'0')).join(' ');
 const concat=(...arrays)=>Uint8Array.from(arrays.flatMap(a=>Array.from(a)));
 function log(t){const el=$('log');el.textContent+=new Date().toLocaleTimeString()+' '+t+'\n';if(el.textContent.length>60000)el.textContent=el.textContent.slice(-50000);el.scrollTop=el.scrollHeight;}
@@ -128,7 +128,7 @@ function controls(){
   $('flash').disabled=locked||!connected||!probed||!firmware||!$('confirm').checked;
   $('reset').disabled=locked||!connected||!verified;
   $('stop').disabled=!uploading||stopRequested;
-  $('file').disabled=locked;$('confirm').disabled=locked;
+  $('file').disabled=locked;$('loadFile').disabled=locked||fileReading;$('confirm').disabled=locked||fileReading;
 }
 function crc(a){let c=0;for(const b of a){c^=b<<8;for(let i=0;i<8;i++)c=((c<<1)^((c&0x8000)?0x1021:0))&65535;}return c;}
 function encodePacket(packet){
@@ -290,21 +290,31 @@ async function imageList(){
   for(const i of v.images)log('Slot '+i.slot+' version '+i.version+(i.hash instanceof Uint8Array?' hash '+hex(i.hash):' (no hash)'));
   return v.images;
 }
+function probeMode(images){
+  if(!Array.isArray(images)||images.some(i=>!i||typeof i!=='object'||!Number.isInteger(i.slot)||![0,1].includes(i.slot)||typeof i.version!=='string')||new Set(images.map(i=>i.slot)).size!==images.length)throw Error('Unexpected image list; do not upload');
+  if(images.some(i=>i.slot===0))return 'normal';
+  // A valid image-list response is evidence of serial recovery even when no
+  // application header remains. Do not accept arbitrary or ambiguous layouts.
+  if(images.length===0||(images.length===1&&images[0].slot===1&&!images[0].hash&&/^255\.255\.65535[.+]?4294967295$/.test(images[0].version)))return 'recovery';
+  throw Error('Primary slot absent and secondary state unexpected; copy log');
+}
 async function probe(){
   if(!connected||busy||pending||uploading)return;
-  busy=true;probed=false;verified=false;controls();result('Waiting for bootloader response…');
-  try{const images=await imageList();if(!images.some(i=>i.slot===0))throw Error('Primary slot not reported');probed=true;result('Bootloader confirmed. '+images.map(i=>'Slot '+i.slot+': '+i.version).join(' · '),'good');}
+  busy=true;probed=false;recovery=false;verified=false;controls();result('Waiting for bootloader response…');
+  try{const images=await imageList();recovery=probeMode(images)==='recovery';probed=true;const msg=recovery?'Bootloader confirmed — recovery mode. No primary application reported. A validated signed image can restore it.':'Bootloader confirmed. '+images.map(i=>'Slot '+i.slot+': '+i.version).join(' · ');result(msg,'good');log(msg);}
   catch(e){result(e.message,'bad');log('Probe failed: '+e.message);}
   finally{busy=false;controls();}
 }
 async function selectFile(){
-  const generation=++fileEpoch;firmware=null;verified=false;$('confirm').checked=false;$('progress').value=0;controls();
+  const generation=++fileEpoch;firmware=null;verified=false;fileReading=false;$('confirm').checked=false;$('progress').value=0;controls();
   const file=$('file').files[0];
-  if(!file){$('fileInfo').textContent='No image selected.';return;}
+  if(!file){$('fileInfo').textContent='No image selected. Choose a local signed .bin file.';return;}
+  fileReading=true;controls();$('fileInfo').textContent='Reading and validating '+file.name+'…';log('Reading file '+file.name+' ('+file.size+' bytes)');
   try{
     if(!/\.signed\.bin$/i.test(file.name))throw Error('Choose the signed application binary ending in .signed.bin');
     if(file.size<40||file.size>1048576)throw Error('Unexpected size for nRF52840 signed image');
-    const bytes=new Uint8Array(await file.arrayBuffer()),v=new DataView(bytes.buffer);
+    const buffer=await new Promise((resolve,reject)=>{const reader=new FileReader();const timer=setTimeout(()=>{reject(Error('File read timed out; save the binary to Downloads and choose it again'));reader.abort();},30000);reader.onload=()=>{clearTimeout(timer);resolve(reader.result);};reader.onerror=()=>{clearTimeout(timer);reject(reader.error||Error('Cannot read selected file'));};reader.onabort=()=>{clearTimeout(timer);reject(Error('File read aborted'));};try{reader.readAsArrayBuffer(file);}catch(e){clearTimeout(timer);reject(e);}});
+    const bytes=new Uint8Array(buffer),v=new DataView(bytes.buffer);
     if(v.getUint32(0,true)!==0x96f3b83d)throw Error('Invalid MCUboot image magic');
     const header=v.getUint16(8,true),protectedSize=v.getUint16(10,true),imageSize=v.getUint32(12,true);
     const end=header+imageSize+protectedSize;
@@ -328,16 +338,17 @@ async function selectFile(){
     $('fileInfo').textContent=file.name+' · '+bytes.length.toLocaleString()+' bytes · version '+version+' · image hash valid (signature authenticity not checked locally)';
     log('Selected '+file.name+' ('+bytes.length+' bytes) image hash '+hex(hash));
   }catch(e){if(generation===fileEpoch){$('fileInfo').textContent=e.message;log('Image rejected: '+e.message);}}
-  finally{controls();}
+  finally{if(generation===fileEpoch){fileReading=false;controls();}}
 }
 async function flash(){
   if(!connected||!probed||!firmware||!$('confirm').checked||uploading||busy||pending)return;
-  if(!confirm('Replace the current XM126 application with '+firmware.name+'? Keep USB connected and do not reset during upload.'))return;
+  if(!confirm((recovery?'Recover the missing XM126 primary application with ':'Replace the current XM126 application with ')+firmware.name+'? Keep USB connected and do not reset during upload.'))return;
   uploading=true;verified=false;stopRequested=false;controls();$('progress').value=0;
   const f=firmware,epoch=session;let off=0,nextLog=0;
   try{
     // Default serial recovery destination: primary application slot. No explicit erase.
-    await imageList();
+    const mode=probeMode(await imageList());
+    if(mode!==(recovery?'recovery':'normal'))throw Error('Application state changed; repeat the bootloader test');
     if(stopRequested||epoch!==session)throw Error('Stopped before writing');
     log('Beginning primary application upload: '+f.bytes.length+' bytes');
     while(off<f.bytes.length){
@@ -366,7 +377,7 @@ async function resetTarget(){
   catch(e){log('Reset reply not confirmed: '+e.message);$('uploadStatus').textContent='Reset reply not confirmed. Device may have rebooted. Check Bluetooth before retrying.';}
   finally{busy=false;controls();}
 }
-$('file').onchange=selectFile;$('confirm').onchange=controls;$('flash').onclick=flash;
+$('file').onchange=selectFile;$('loadFile').onclick=selectFile;$('confirm').onchange=controls;$('flash').onclick=flash;
 $('stop').onclick=()=>{stopRequested=true;controls();log('Stop requested; waiting for current response.');};
 $('reset').onclick=resetTarget;
 $('connect').onclick=connect;$('disconnect').onclick=disconnect;$('probe').onclick=probe;
@@ -378,7 +389,7 @@ try{
   const wire=encodePacket(packet);
   const test=decodeCbor(encodeCbor({off:256,len:12345,data:Uint8Array.of(0,255,1)}));
   const large=encodePacket(new Uint8Array(300));
-  selfTest=crc(enc.encode('123456789'))===0x31c3&&wire.length===1&&hex(wire[0])==='06 09 41 41 73 41 41 41 41 42 41 41 45 41 41 4b 43 47 2f 67 3d 3d 0a'&&test.off===256&&test.len===12345&&hex(test.data)==='00 ff 01'&&large.length===4&&large.every(x=>x.length<=127)&&large[1][0]===4&&large[1][1]===20;
+  selfTest=crc(enc.encode('123456789'))===0x31c3&&wire.length===1&&hex(wire[0])==='06 09 41 41 73 41 41 41 41 42 41 41 45 41 41 4b 43 47 2f 67 3d 3d 0a'&&test.off===256&&test.len===12345&&hex(test.data)==='00 ff 01'&&large.length===4&&large.every(x=>x.length<=127)&&large[1][0]===4&&large[1][1]===20&&probeMode([{slot:1,version:'255.255.655354294967295'}])==='recovery'&&probeMode([])==='recovery'&&probeMode([{slot:0,version:'0.6.0'}])==='normal'&&(()=>{try{probeMode([{slot:1,version:'1.0.0'}]);return false;}catch{return true;}})();
 }catch(e){log('Self-test exception: '+e.message);}
 $('support').textContent='Secure context: '+(isSecureContext?'yes':'no')+' · WebUSB: '+(navigator.usb?'available':'unavailable')+' · Protocol self-test: '+(selfTest?'passed':'FAILED');
 log('Browser: '+navigator.userAgent);log($('support').textContent);
