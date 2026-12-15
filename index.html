@@ -23,7 +23,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 </style>
 </head>
 <body>
-<h1>XM126 Web Flasher</h1><small>v0.3.0 · USB firmware flasher + Bluetooth monitor · 2026-12-14</small>
+<h1>XM126 Web Flasher</h1><small>v0.4.0 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
 <nav aria-label="Application mode" style="display:flex;gap:8px;margin:12px 0"><button id="tabFlasher" class="primary" aria-pressed="true">USB Flasher</button><button id="tabMonitor" aria-pressed="false">Bluetooth Monitor</button></nav>
 <div id="flasherPanel"><section><h2>1. USB connection</h2>
 <p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open directly in Edge or Chrome for Android (not an embedded browser).</p>
@@ -61,13 +61,26 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 <div><small>Packet ID</small><strong id="btPacket">—</strong></div><div><small>Reported volume</small><strong id="btVolume">—</strong></div>
 </div>
 <p id="btAge">No measurement received.</p><p id="btRaw" class="muted" style="font:12px ui-monospace,monospace;overflow-wrap:anywhere"></p>
-<p class="muted">Volume uses the current firmware's tank geometry, not your test bucket. Distance is the raw sensor measurement.</p></section>
+<p class="muted">Volume uses the current firmware's tank geometry, not your test bucket. Distance is the filtered firmware measurement. Raw frames are available below in Radar diagnostics.</p></section>
 <section><h2>Radar distance history (inches)</h2>
 <svg id="btGraph" viewBox="0 0 640 230" role="img" aria-label="Radar distance over time" style="width:100%;height:auto;min-height:130px"></svg>
 <p id="btStats" class="muted"></p>
 <button id="btCsv" disabled>Export CSV</button><button id="btClear" disabled>Clear History</button>
 <div style="overflow:auto;max-height:280px"><table class="monitorTable"><thead><tr><th>Time</th><th>Distance (in)</th><th>mm</th><th>V</th><th>°F</th><th>dBm</th><th>Packet</th></tr></thead><tbody id="btRows"></tbody></table></div>
 <p class="muted">History is held in this browser tab (up to 5,000 unique measurements total). Export before closing or refreshing. Repeated packets update signal strength but do not add duplicate graph points.</p></section>
+<section><h2>Radar diagnostics (RV test firmware 0.5+)</h2>
+<p>Connect directly to the sensor to read the six raw frames behind each filtered result. Normal BTHome scanning stops while this diagnostic connection is active. No configuration is written.</p>
+<button id="diagConnect" class="primary">Connect for Diagnostics</button><button id="diagDisconnect" disabled>Disconnect Diagnostics</button>
+<p id="diagStatus" role="status">Disconnected. Flash RV test firmware 0.5 first.</p>
+<p id="diagConfig" class="muted">RV test 0.5: Strongest (first in-range peak), 30–3100 mm, profile 1, max step 1, quality 35, CFAR sensitivity 1.0, planar reflector, leakage cancellation off, median 3 × mean 2, 5 s period.</p>
+<p id="diagSummary" class="muted">No diagnostic batch received.</p>
+<label for="diagFrame">Raw frame: </label><select id="diagFrame"><option value="all">All frames</option></select>
+<svg id="diagGraph" viewBox="0 0 640 270" role="img" aria-label="Radar detected peak strength versus distance" style="width:100%;height:auto;min-height:160px"></svg>
+<p class="muted">Filled green circles = selected raw peaks; hollow circles = other detected peaks. These are detected reflectors, not the continuous amplitude or CFAR threshold curve.</p>
+<div style="overflow:auto;max-height:320px"><table class="monitorTable"><thead><tr><th>Frame</th><th>Rank</th><th>Distance mm</th><th>Distance in</th><th>Strength dB</th><th>Selected</th><th>Flags</th></tr></thead><tbody id="diagRows"></tbody></table></div>
+<button id="diagCsv" disabled>Export Peak CSV</button><button id="diagClear" disabled>Clear Peak History</button>
+<p class="muted">Each CSV row is one detected peak (or an empty frame); includes filtered distance, flags, sequence, frame, selected index and detector settings. Up to 2,000 batches retained in this tab. Sequence gaps are reported, not invented.</p>
+</section>
 <section><h2>Manual BTHome decoder</h2><p>Fallback if the browser does not expose scanning. Paste the FCD2 service-data bytes from nRF Connect, or the complete raw advertising packet. Imported readings are labeled manual, not live.</p>
 <textarea id="btPaste" rows="3" style="width:100%;box-sizing:border-box;font:inherit" placeholder="40 00 00 01 64 02 86 0B …"></textarea>
 <button id="btDecode">Decode Packet</button><p id="btDecodeStatus" role="status"></p></section>
@@ -509,9 +522,113 @@ function csv(){
  const blob=new Blob([lines.map(x=>x.map(quote).join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
  const a=document.createElement('a');a.href=url;a.download='xm126-readings-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+// Dedicated read-only GATT service; does not change the BTHome wire format.
+const diagService='c9c9b3ec-1cee-4f9e-b62c-9d8f6a1b6f10',diagCharacteristic='c9c9b3ec-1cee-4f9e-b62c-9d8f6a1b6f11';
+let diagDevice=null,diagChar=null,diagEpoch=0,diagTimer=null,diagBusy=false,diagHistory=[],diagLast=null,diagSeq=null,diagMissed=0;
+const diagSettings=['0.5','strongest','30','3100','1','1','35','CFAR','1.0','planar','false','3','2','5000','50','100','0'];
+const diagSettingNames=['firmware_test_version','peak_sorting','start_mm','end_mm','max_profile','max_step_length','signal_quality_db','threshold_method','threshold_sensitivity','reflector_shape','close_range_leakage_cancellation','median_length','medians_to_average','period_ms','recorded_threshold_frames','fixed_amplitude_threshold','fixed_strength_threshold_db'];
+function parseDiag(v){
+ if(v.byteLength!==276)throw Error('Expected 276 diagnostic bytes, received '+v.byteLength);
+ const seq=v.getUint32(0,true);if(!seq)return null;
+ if(v.getUint8(4)!==1||v.getUint32(272,true)!==seq)throw Error('Invalid diagnostic snapshot; retrying');
+ const n=v.getUint8(5),rawFiltered=v.getUint16(6,true);if(n!==6)throw Error('Expected six raw frames');
+ const frames=[];
+ for(let i=0;i<n;i++){
+  const p=8+i*44,count=v.getUint8(p),selected=v.getUint8(p+1),flags=v.getUint8(p+2);
+  if(count>10||(selected!==255&&selected>=count))throw Error('Invalid peak count/index');
+  const peaks=[];
+  for(let j=0;j<count;j++){
+   const mm=v.getUint16(p+4+j*4,true),db=v.getInt16(p+6+j*4,true);
+   peaks.push({mm:mm===65535?null:mm/10,db:db===-32768?null:db/100,selected:j===selected,rank:j+1});
+  }
+  frames.push({number:i+1,flags,selected:selected===255?null:selected+1,peaks});
+ }
+ return {seq,filtered:rawFiltered===65535?null:rawFiltered,frames};
+}
+function diagControls(){
+ el('diagConnect').disabled=!bt||!isSecureContext||diagBusy||!!diagDevice;
+ el('diagDisconnect').disabled=!diagDevice&&!diagBusy;
+ el('diagCsv').disabled=!diagHistory.length;el('diagClear').disabled=!diagHistory.length;
+}
+function diagRender(){
+ const b=diagLast,body=el('diagRows'),g=el('diagGraph');body.replaceChildren();g.replaceChildren();
+ if(!b){el('diagSummary').textContent='No diagnostic batch received.';diagControls();return;}
+ el('diagSummary').textContent='Batch '+b.seq+' · Filtered: '+(b.filtered===null?'No detection':b.filtered+' mm / '+(b.filtered/25.4).toFixed(2)+' in')+' · '+b.frames.length+' raw frames · '+diagHistory.length+' batches recorded · '+diagMissed+' missed (while connected)';
+ const choice=el('diagFrame').value,frames=b.frames.filter(f=>choice==='all'||String(f.number)===choice);
+ for(const f of frames){
+  const flags=[f.flags&1?'Near start edge':'',f.flags&2?'Calibration needed':''].filter(Boolean).join('; ')||'—';
+  const values=f.peaks.length?f.peaks:[{rank:null,mm:null,db:null,selected:false}];
+  for(const p of values){
+   const tr=document.createElement('tr');if(p.selected)tr.style.fontWeight='bold';
+   for(const val of [f.number,p.rank??'—',fmt(p.mm,1),fmt(p.mm===null?null:p.mm/25.4,2),fmt(p.db,2),p.selected?'Yes':'—',flags]){const td=document.createElement('td');td.textContent=val;tr.append(td);}body.append(tr);
+  }
+ }
+ const points=frames.flatMap(f=>f.peaks.filter(p=>p.mm!==null&&p.db!==null).map(p=>({...p,frame:f.number})));
+ if(!points.length){g.append(node('text',{x:320,y:130,'text-anchor':'middle',fill:'currentColor'},'No detected peaks'));diagControls();return;}
+ // Keep a fixed full-range horizontal scale, so changing water levels remain comparable.
+ const left=54,right=622,top=18,bottom=230,xMax=Math.max(3100,...points.map(p=>p.mm));
+ let min=Math.floor((Math.min(...points.map(p=>p.db))-2)/5)*5,max=Math.ceil((Math.max(...points.map(p=>p.db))+2)/5)*5;if(max<=min)max=min+5;
+ const x=d=>left+d/xMax*(right-left),y=d=>bottom-(d-min)/(max-min)*(bottom-top);
+ for(let i=0;i<=5;i++){const val=min+(max-min)*i/5,yy=y(val);g.append(node('line',{x1:left,y1:yy,x2:right,y2:yy,stroke:'currentColor',opacity:.17}),node('text',{x:left-7,y:yy+4,'text-anchor':'end',fill:'currentColor','font-size':11},val.toFixed(1)));}
+ for(let i=0;i<=5;i++){const val=xMax*i/5,xx=x(val);g.append(node('line',{x1:xx,y1:top,x2:xx,y2:bottom,stroke:'currentColor',opacity:.12}),node('text',{x:xx,y:bottom+17,'text-anchor':'middle',fill:'currentColor','font-size':11},val.toFixed(0)));}
+ g.append(node('text',{x:(left+right)/2,y:266,'text-anchor':'middle',fill:'currentColor','font-size':12},'Distance (mm)'),node('text',{transform:'translate(12 125) rotate(-90)','text-anchor':'middle',fill:'currentColor','font-size':12},'Reflector strength (dB)'));
+ for(const p of points.sort((a,b)=>Number(a.selected)-Number(b.selected))){const c=node('circle',{cx:x(p.mm),cy:y(p.db),r:p.selected?5:4,fill:p.selected?'#16a34a':'none',stroke:p.selected?'#16a34a':'currentColor','stroke-width':1.5,opacity:.85});c.append(node('title',{},'Frame '+p.frame+' · '+p.mm+' mm · '+p.db+' dB'+(p.selected?' · selected':'')));g.append(c);}
+ if(b.filtered!==null)g.append(node('line',{x1:x(b.filtered),y1:top,x2:x(b.filtered),y2:bottom,stroke:'#16a34a','stroke-dasharray':'4 4',opacity:.7}));
+ diagControls();
+}
+function diagClose(message='Disconnected. Peak history retained.'){
+ ++diagEpoch;clearTimeout(diagTimer);diagTimer=null;diagBusy=false;diagChar=null;
+ const d=diagDevice;diagDevice=null;if(d?.gatt?.connected)d.gatt.disconnect();
+ el('diagStatus').textContent=message;diagControls();
+}
+async function diagPoll(epoch){
+ if(epoch!==diagEpoch||!diagChar)return;
+ try{
+  const data=parseDiag(await diagChar.readValue());if(epoch!==diagEpoch)return;
+  if(data&&data.seq!==diagSeq){
+   if(diagSeq!==null&&data.seq>diagSeq+1)diagMissed+=data.seq-diagSeq-1;
+   diagSeq=data.seq;data.ts=Date.now();data.id=diagDevice.id;data.name=diagDevice.name||'XM126';diagLast=data;diagHistory.push(data);if(diagHistory.length>2000)diagHistory.shift();
+   if(el('diagFrame').options.length!==data.frames.length+1){el('diagFrame').replaceChildren(new Option('All frames','all'),...data.frames.map(f=>new Option('Frame '+f.number,String(f.number))));}
+   diagRender();
+  }
+  el('diagStatus').textContent=data?'Connected · reading diagnostic snapshots':'Connected · waiting for first radar batch';
+ }catch(e){
+  if(epoch!==diagEpoch)return;
+  if(!diagDevice?.gatt?.connected){diagClose('Sensor disconnected. Reconnect to resume.');return;}
+  el('diagStatus').textContent='Read failed: '+e.message+' · retrying';
+ }
+ if(epoch===diagEpoch)diagTimer=setTimeout(()=>diagPoll(epoch),800);
+}
+async function diagConnect(){
+ if(diagBusy||diagDevice||!bt)return;
+ stop();diagBusy=true;const epoch=++diagEpoch;diagSeq=null;diagControls();el('diagStatus').textContent='Choose XM126 Tank. If absent, reset the sensor and retry.';
+ try{
+  const d=await bt.requestDevice({filters:[{namePrefix:'XM126'}],optionalServices:[diagService]});
+  if(epoch!==diagEpoch)return;
+  diagDevice=d;d.addEventListener('gattserverdisconnected',()=>{if(diagDevice===d&&epoch===diagEpoch)diagClose('Sensor disconnected. Reconnect to resume.');},{once:true});
+  const server=await d.gatt.connect();if(epoch!==diagEpoch){server.disconnect();return;}
+  const service=await server.getPrimaryService(diagService),c=await service.getCharacteristic(diagCharacteristic);
+  if(epoch!==diagEpoch)return;
+  diagChar=c;diagBusy=false;diagControls();void diagPoll(epoch);
+ }catch(e){if(epoch===diagEpoch)diagClose('Could not connect: '+e.message+' · RV test 0.5 firmware required.');}
+}
+function diagExport(){
+ const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ const lines=[['timestamp','sensor_id','name','batch_sequence','filtered_mm','filtered_in','frame','peak_count','selected_rank','rank','distance_mm','distance_in','strength_db','selected','near_start_edge','calibration_needed',...diagSettingNames]];
+ for(const b of diagHistory)for(const f of b.frames)for(const p of f.peaks.length?f.peaks:[{rank:null,mm:null,db:null,selected:false}]){
+  lines.push([new Date(b.ts).toISOString(),b.id,b.name,b.seq,b.filtered,b.filtered===null?'':(b.filtered/25.4).toFixed(4),f.number,f.peaks.length,f.selected,p.rank,p.mm,p.mm===null?'':(p.mm/25.4).toFixed(4),p.db,p.selected?1:0,f.flags&1?1:0,f.flags&2?1:0,...diagSettings]);
+ }
+ const blob=new Blob([lines.map(r=>r.map(q).join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
+ const a=document.createElement('a');a.href=url;a.download='xm126-peaks-'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+el('diagConnect').onclick=diagConnect;el('diagDisconnect').onclick=()=>diagClose();el('diagFrame').onchange=diagRender;el('diagCsv').onclick=diagExport;
+el('diagClear').onclick=()=>{if(confirm('Clear all diagnostic peak history?')){diagHistory=[];diagLast=null;diagMissed=0;diagRender();}};
+window.addEventListener('pagehide',()=>diagClose());
+diagControls();
 function switchTab(monitor){
  if(monitor&&typeof uploading!=='undefined'&&uploading){alert('Finish the USB firmware upload before switching tabs.');return;}
  if(!monitor&&(scan||watch||starting))stop();
+ if(!monitor&&(diagDevice||diagBusy))diagClose();
  el('flasherPanel').hidden=monitor;el('monitorPanel').hidden=!monitor;
  for(const [id,active] of [['tabFlasher',!monitor],['tabMonitor',monitor]]){el(id).classList.toggle('primary',active);el(id).setAttribute('aria-pressed',String(active));}
  if(monitor){capabilities();render();}
