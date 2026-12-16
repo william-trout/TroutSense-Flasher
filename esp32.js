@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);
-let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,ESPLoader,Transport;
+let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,ESPLoader,Transport,md5;
 const log=s=>{$('log').textContent+=String(s)+'\n';$('log').scrollTop=$('log').scrollHeight;};
 const error=e=>e?.message||String(e);
 const controls=()=>{$('connect').disabled=!ready||busy||!!transport;$('disconnect').disabled=busy||!transport;$('files').disabled=busy;$('agree').disabled=busy;$('flash').disabled=busy||!loader||!parts||!$('agree').checked;};
@@ -29,7 +29,7 @@ $('connect').onclick=async()=>{if(busy||!ready)return;busy=true;controls();try{
  const candidate=new ESPLoader({transport,baudrate:115200,terminal:{clean(){},writeLine:log,write:log},debugLogging:false});
  $('connection').textContent='Detecting chip…';
  const chip=await candidate.main('no_reset');
- if(!/^ESP32-S3(?:$|[ (])/i.test(String(chip))||candidate.secureDownloadMode)throw Error('Expected ESP32-S3 in normal ROM download mode; detected '+chip);
+ if(candidate.chip?.CHIP_NAME!=='ESP32-S3'||candidate.secureDownloadMode)throw Error('Expected ESP32-S3 in normal ROM download mode; detected '+chip);
  loader=candidate;$('connection').textContent='Connected: '+chip;
 }catch(e){$('connection').textContent=error(e);log(error(e));await close();}finally{busy=false;controls();}};
 $('disconnect').onclick=async()=>{if(busy)return;busy=true;controls();try{await close();$('connection').textContent='Disconnected.';}finally{busy=false;controls();}};
@@ -38,13 +38,14 @@ $('flash').onclick=async()=>{if(busy||!loader||!parts||!$('agree').checked)retur
  busy=true;controls();$('progress').value=0;let wake;
  try{try{wake=await navigator.wakeLock?.request('screen');}catch{}
  const fs=parts.files;const totalBytes=fs.reduce((n,f)=>n+f.data.length,0);$('state').textContent='Writing flash. Keep the phone awake and connected.';
- await loader.writeFlash({fileArray:fs.map(({address,data})=>({address,data})),flashSize:'keep',flashMode:'keep',flashFreq:'keep',eraseAll:false,compress:true,reportProgress:(i,w,t)=>{const prev=fs.slice(0,i).reduce((n,f)=>n+f.data.length,0);const fraction=t?Math.min(1,w/t):0;const pct=Math.min(99,Math.round(100*(prev+fraction*fs[i].data.length)/totalBytes));$('progress').value=pct;$('state').textContent=fs[i].name+' · '+w+' / '+t+' bytes · '+pct+'% overall';}});
+ await loader.writeFlash({fileArray:fs.map(({address,data})=>({address,data})),flashSize:'keep',flashMode:'keep',flashFreq:'keep',eraseAll:false,compress:true,calculateMD5Hash:data=>md5.ArrayBuffer.hash(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)),reportProgress:(i,w,t)=>{const prev=fs.slice(0,i).reduce((n,f)=>n+f.data.length,0);const fraction=t?Math.min(1,w/t):0;const pct=Math.min(99,Math.round(100*(prev+fraction*fs[i].data.length)/totalBytes));$('progress').value=pct;$('state').textContent=fs[i].name+' · '+w+' / '+t+' bytes · '+pct+'% overall';}});
  $('progress').value=100;$('state').textContent='Write and library verification complete. Disconnect and tap RESET.';
  }catch(e){$('state').textContent='Flash failed: '+error(e)+' — re-enter BOOT mode before retrying.';log(error(e));await close();}finally{try{await wake?.release();}catch{}busy=false;$('agree').checked=false;controls();}};
 $('copy').onclick=()=>navigator.clipboard.writeText($('log').textContent).catch(e=>log(error(e)));
 window.addEventListener('beforeunload',e=>{if(busy){e.preventDefault();e.returnValue='';}});
 try{
  ({ESPLoader,Transport}=await import('https://unpkg.com/esptool-js@0.7.1/bundle.js'));
+ ({default:md5}=await import('https://esm.sh/spark-md5@3.0.2'));if(md5.ArrayBuffer.hash(new Uint8Array([97,98,99]).buffer)!=='900150983cd24fb0d6963f7d28e17f72')throw Error('MD5 verification self-test failed');
  serialApi=navigator.serial;if(!serialApi&&navigator.usb)({serial:serialApi}=await import('https://unpkg.com/web-serial-polyfill@1.0.15/dist/serial.js'));
  if(!serialApi)throw Error('No supported USB/serial API. Open in Chrome or Edge over HTTPS.');
  ready=true;$('connection').textContent='Ready. Enter BOOT mode, then connect.';
