@@ -23,7 +23,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 </style>
 </head>
 <body>
-<h1>XM126 Web Flasher</h1><small>v0.5.3 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-14</small>
+<h1>XM126 Web Flasher</h1><small>v0.5.4 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-16</small>
 <nav aria-label="Application mode" style="display:flex;gap:8px;margin:12px 0"><button id="tabFlasher" class="primary" aria-pressed="true">USB Flasher</button><button id="tabMonitor" aria-pressed="false">Bluetooth Monitor</button><a href="./esp32.html" style="align-self:center">ESP32-S3 Relay Flasher</a></nav>
 <div id="flasherPanel"><section><h2>1. USB connection</h2>
 <p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open directly in Edge or Chrome for Android (not an embedded browser).</p>
@@ -31,7 +31,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 <button id="connect" class="primary">Connect XB122</button><button id="disconnect" disabled>Disconnect</button>
 <p class="muted">FTDI 0403:6015 · 115200 baud · 8N1 · no flow control</p></section>
 <section><h2>2. Read-only MCUboot test</h2>
-<p>Hold DFU, press and release RESET, then release DFU. Press Test Bootloader. This requests the image list; it does not erase, upload, confirm or reset anything.</p>
+<p>Hold DFU, press and release RESET, then release DFU. Press Test Bootloader. This requests the image list and, when supported, slot layout. It does not erase, upload, confirm or reset anything.</p>
 <button id="probe" class="primary" disabled>Test Bootloader</button>
 <p id="result" role="status">Not tested.</p></section>
 <section><h2>3. Signed firmware upload</h2>
@@ -301,7 +301,7 @@ function probeMode(images){
 async function probe(){
   if(!connected||busy||pending||uploading)return;
   busy=true;probed=false;recovery=false;verified=false;controls();result('Waiting for bootloader response…');
-  try{const images=await imageList();recovery=probeMode(images)==='recovery';probed=true;const msg=recovery?'Bootloader confirmed — recovery mode. No primary application reported. A validated signed image can restore it.':'Bootloader confirmed. '+images.map(i=>'Slot '+i.slot+': '+i.version).join(' · ');result(msg,'good');log(msg);}
+  try{const images=await imageList();recovery=probeMode(images)==='recovery';probed=true;const msg=recovery?'Bootloader confirmed — recovery mode. No primary application reported. A validated signed image can restore it.':'Bootloader confirmed. '+images.map(i=>'Slot '+i.slot+': '+i.version).join(' · ');result(msg,'good');log(msg);try{log('Querying read-only slot layout (SMP group 1 command 6)…');const layout=await request(0,1,6,{},5000);log('Slot layout response: '+JSON.stringify(layout,(_k,v)=>v instanceof Uint8Array?hex(v):v));}catch(e){log('Slot layout query unavailable: '+e.message);}}
   catch(e){result(e.message,'bad');log('Probe failed: '+e.message);}
   finally{busy=false;controls();}
 }
