@@ -23,7 +23,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 </style>
 </head>
 <body>
-<h1>XM126 Web Flasher</h1><small>v0.5.4 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-16</small>
+<h1>XM126 Web Flasher</h1><small>v0.5.5 · USB firmware flasher + Bluetooth monitor + radar diagnostics · 2026-12-16</small>
 <nav aria-label="Application mode" style="display:flex;gap:8px;margin:12px 0"><button id="tabFlasher" class="primary" aria-pressed="true">USB Flasher</button><button id="tabMonitor" aria-pressed="false">Bluetooth Monitor</button><a href="./esp32.html" style="align-self:center">ESP32-S3 Relay Flasher</a></nav>
 <div id="flasherPanel"><section><h2>1. USB connection</h2>
 <p>Connect the XB122 using your USB data cable. Close Serial USB Terminal first. Open directly in Edge or Chrome for Android (not an embedded browser).</p>
@@ -40,7 +40,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;fo
 <label><input id="confirm" type="checkbox"> I confirm this signed image was built for the XM126 and may replace its current firmware.</label><br>
 <button id="flash" class="primary" disabled>Flash Firmware</button><button id="stop" disabled>Stop After Current Request</button><button id="reset" disabled>Reset Device</button>
 <p><progress id="progress" value="0" max="100" style="width:100%"></progress></p><p id="uploadStatus" role="status">Waiting for a successful bootloader test and a signed image.</p></section>
-<section><h2>4. Diagnostic log</h2>
+<section><h2>4. Factory Bootloader Diagnostics</h2><p>Requires USB-only diagnostic firmware 0.1.5 or later with diagnostic support. Boot the application normally (not DFU), then read the factory layout. These commands never write or erase flash.</p><button id="factoryLayout" disabled>Read Factory Layout</button><button id="copyFactoryLayout" disabled>Copy Layout Log</button><p id="factoryStatus" role="status">Awaiting diagnostic firmware.</p><pre id="factoryLayoutLog"></pre><details><summary>Advanced Readback (if requested)</summary><p>Reads the factory bootloader region to a local file for analysis. Does not modify the sensor.</p><button id="factoryDump" disabled>Read Bootloader Image</button><button id="saveFactoryDump" disabled>Download Bootloader Image</button></details></section><section><h2>5. Diagnostic log</h2>
 <button id="copy">Copy Log</button><button id="clear">Clear Log</button><pre id="log" aria-live="off"></pre></section>
 <p class="muted">Firmware stays in your browser. No external dependencies, analytics or firmware data transfers to servers. Upload is experimental and not yet tested on hardware.</p>
 </div>
@@ -114,6 +114,7 @@ const $=id=>document.getElementById(id);
 const enc=new TextEncoder();
 let device=null, session=0, busy=false, connected=false, pending=null, seq=0;
 let line=[], frameKind=0, marker=0, body=[], expected=0;
+let factoryRead=null, factoryLine='', factoryDumpBytes=null;
 let firmware=null, probed=false, recovery=false, verified=false, uploading=false, stopRequested=false, fileEpoch=0, lastStatus=-1, selfTest=false, fileReading=false;
 const hex=a=>Array.from(a,b=>b.toString(16).padStart(2,'0')).join(' ');
 const concat=(...arrays)=>Uint8Array.from(arrays.flatMap(a=>Array.from(a)));
@@ -125,6 +126,7 @@ function controls(){
   $('connect').disabled=locked||connected||!navigator.usb||!isSecureContext||!selfTest;
   $('disconnect').disabled=locked||!connected;
   $('probe').disabled=locked||!connected;
+  $('factoryLayout').disabled=locked||!connected;$('factoryDump').disabled=locked||!connected;$('saveFactoryDump').disabled=locked||!factoryDumpBytes;$('copyFactoryLayout').disabled=!$('factoryLayoutLog').textContent;
   $('flash').disabled=locked||!connected||!probed||!firmware||!$('confirm').checked;
   $('reset').disabled=locked||!connected||!verified;
   $('stop').disabled=!uploading||stopRequested;
@@ -163,7 +165,8 @@ function finishFrame(kind,chars){
   }catch(e){log('Frame rejected: '+e.message);body=[];expected=0;}
 }
 function receive(bytes){
-  if(bytes.length&&!uploading)log('RX '+bytes.length+' byte(s): '+hex(bytes));
+  if(factoryRead)receiveFactoryConsole(bytes);
+  if(bytes.length&&!uploading&&!factoryRead)log('RX '+bytes.length+' byte(s): '+hex(bytes));
   for(const b of bytes){
     if(frameKind){if(b===10){finishFrame(frameKind,line);frameKind=0;line=[];marker=0;}else if(line.length<256){line.push(b);}else{resetParser();}continue;}
     if(marker===6&&b===9){frameKind=1;line=[];marker=0;continue;}
@@ -171,6 +174,61 @@ function receive(bytes){
     marker=(b===6||b===4)?b:0;
   }
 }
+// Diagnostic firmware emits newline-delimited ASCII. Capture the dedicated
+// result separately so continuous radar logs cannot displace it.
+function receiveFactoryConsole(bytes){
+  for(const b of bytes){
+    if(b!==10){if(b>=32&&b<=126){factoryLine+=String.fromCharCode(b);if(factoryLine.length>500)factoryLine='';}continue;}
+    const message=factoryLine;factoryLine='';const f=factoryRead;if(!f||f.done)continue;
+    if(f.mode==='layout'&&message.startsWith('BOOTDIAG ')){
+      $('factoryLayoutLog').textContent+=message+'\n';log(message);
+      if(message.startsWith('BOOTDIAG ERROR')){f.finish(Error(message));continue;}
+      if(message.startsWith('BOOTDIAG END'))f.finish();
+    }else if(f.mode==='dump'&&message.startsWith('BOOTDUMP ')){
+      if(message.startsWith('BOOTDUMP ERROR')){f.finish(Error(message));continue;}
+      if(message==='BOOTDUMP BEGIN size=0x0000c000'){f.started=true;continue;}
+      if(message==='BOOTDUMP END'){
+        if(!f.started||f.offsets.size!==1536)f.finish(Error('Incomplete factory readback: '+f.offsets.size+'/1536 records'));
+        else f.finish();
+        continue;
+      }
+      const m=/^BOOTDUMP ([0-9a-f]{5}) ([0-9a-f]{64})$/.exec(message);
+      if(!m||!f.started)continue;
+      const off=parseInt(m[1],16);
+      if(off%32||off>f.bytes.length-32||f.offsets.has(off)){f.finish(Error('Invalid factory readback offset'));continue;}
+      for(let i=0;i<32;i++)f.bytes[off+i]=parseInt(m[2].slice(i*2,i*2+2),16);
+      f.offsets.add(off);
+      $('factoryStatus').textContent='Read '+f.offsets.size*32+' / '+f.bytes.length+' bytes…';
+    }
+  }
+}
+async function factoryCommand(mode){
+  if(!connected||busy||pending||uploading)return;
+  busy=true;factoryLine='';
+  if(mode==='layout')$('factoryLayoutLog').textContent='';
+  else factoryDumpBytes=null;
+  $('factoryStatus').textContent='Waiting for diagnostic firmware response…';
+  let timer;
+  const reply=new Promise((resolve,reject)=>{
+    const f={mode,done:false,started:false,bytes:new Uint8Array(0xc000),offsets:new Set(),finish:err=>{if(f.done)return;f.done=true;clearTimeout(timer);err?reject(err):resolve(f);}};
+    factoryRead=f;timer=setTimeout(()=>f.finish(Error('No complete response. Boot diagnostic firmware normally (not DFU) and retry.')),mode==='layout'?15000:70000);
+  });
+  reply.catch(()=>{});controls();
+  try{
+    const cmd=enc.encode(mode==='layout'?'bootdiag\n':'bootdump\n');
+    log('Sending read-only '+mode+' command…');
+    const result=await device.transferOut(outEndpoint,cmd);
+    if(result.status!=='ok'||result.bytesWritten!==cmd.length)throw Error('Incomplete USB command write');
+    const f=await reply;
+    if(mode==='dump'){factoryDumpBytes=f.bytes;$('factoryStatus').textContent='Readback complete (48 KiB). Download the local bootloader image if requested.';}
+    else $('factoryStatus').textContent='Factory layout diagnostic complete. Copy Layout Log.';
+  }catch(e){factoryRead?.finish(e);$('factoryStatus').textContent=e.message;log('Factory diagnostic incomplete: '+e.message);}
+  finally{clearTimeout(timer);factoryRead=null;busy=false;controls();}
+}
+$('factoryLayout').onclick=()=>factoryCommand('layout');
+$('factoryDump').onclick=()=>factoryCommand('dump');
+$('copyFactoryLayout').onclick=async()=>{try{await navigator.clipboard.writeText($('factoryLayoutLog').textContent);$('factoryStatus').textContent='Layout log copied.';}catch{const r=document.createRange();r.selectNodeContents($('factoryLayoutLog'));const selection=getSelection();selection.removeAllRanges();selection.addRange(r);}};
+$('saveFactoryDump').onclick=()=>{if(!factoryDumpBytes)return;const url=URL.createObjectURL(new Blob([factoryDumpBytes],{type:'application/octet-stream'}));const a=document.createElement('a');a.href=url;a.download='xm126-factory-bootloader.bin';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 async function control(d,request,value,index=0){
   const r=await d.controlTransferOut({requestType:'vendor',recipient:'device',request,value,index});
   if(r.status!=='ok')throw Error('FTDI request '+request+' failed: '+r.status);
