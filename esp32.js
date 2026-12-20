@@ -1,3 +1,4 @@
+import {NVS_SIZE,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter} from './relay-preserve.mjs?v=0.5.9';
 const $=id=>document.getElementById(id);
 let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
 let monitorPort=null,monitorReader=null,monitorTask=null,monitorStopping=false;
@@ -16,7 +17,7 @@ const controls=()=>{
  for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi','factoryCode','factorySave'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
 };
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
-const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x6000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
+const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x1000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),n=>n.toString(16).padStart(2,'0')).join('');
 async function validate(files){
  const map=new Map();for(const f of files){if(map.has(f.name))throw Error('Duplicate file '+f.name);map.set(f.name,f);}
@@ -30,9 +31,9 @@ async function validate(files){
   if((name==='bootloader.bin'||name==='firmware.bin')&&(data.length<24||data[0]!==0xe9||new DataView(data.buffer).getUint16(12,true)!==9))throw Error('Not an ESP32-S3 image: '+name);
   if(name==='partitions.bin'&&(data[0]!==0xaa||data[1]!==0x50))throw Error('Invalid partition table');
   out.push({name,address,data});
- }return {version:m.version,files:out};
+ }validatePreservedWrites(out);return {version:m.version,files:out};
 }
-$('files').onchange=async()=>{const n=++epoch;parts=null;$('agree').checked=false;controls();try{const p=await validate($('files').files);if(n!==epoch)return;parts=p;$('validation').textContent='Relay '+p.version+' · all four file hashes verified.';}catch(e){if(n===epoch)$('validation').textContent=error(e);}finally{controls();}};
+$('files').onchange=async()=>{const n=++epoch;parts=null;$('agree').checked=false;controls();try{const p=await validate($('files').files);if(n!==epoch)return;parts=p;$('validation').textContent='Relay '+p.version+' · all four file hashes verified; protected NVS layout checked.';}catch(e){if(n===epoch)$('validation').textContent=error(e);}finally{controls();}};
 $('agree').onchange=controls;
 async function close(){const t=transport;loader=null;transport=null;if(t)try{await t.disconnect();}catch(e){log('Disconnect: '+error(e));}controls();}
 $('connect').onclick=async()=>{if(busy||!ready)return;busy=true;controls();try{
@@ -59,13 +60,19 @@ $('probeUsb').onclick=async()=>{if(busy||transport||!navigator.usb)return;busy=t
 }catch(e){$('connection').textContent='USB probe: '+error(e);log('USB probe: '+error(e));}finally{busy=false;controls();}};
 $('disconnect').onclick=async()=>{if(busy)return;busy=true;controls();try{await close();$('connection').textContent='Disconnected.';}finally{busy=false;controls();}};
 $('flash').onclick=async()=>{if(busy||!loader||!parts||!$('agree').checked)return;
- if(!confirm('Write complete relay '+parts.version+' firmware to the connected ESP32-S3?'))return;
- busy=true;controls();$('progress').value=0;let wake;
+ if(!confirm('Update relay '+parts.version+' firmware while preserving the existing ownership code and Wi-Fi settings?'))return;
+ busy=true;controls();$('progress').value=0;let wake,before,writing=false;
  try{try{wake=await navigator.wakeLock?.request('screen');}catch{}
- const fs=parts.files;const totalBytes=fs.reduce((n,f)=>n+f.data.length,0);$('state').textContent='Writing flash. Keep the phone awake and connected.';
+ const fs=parts.files;const totalBytes=fs.reduce((n,f)=>n+f.data.length,0);
+ $('state').textContent='Checking existing partition table and ownership storage…';
+ before=await preserveNvsBefore(loader,fs,md5.ArrayBuffer.hash(new Uint8Array(NVS_SIZE).fill(0xff).buffer));log('Protected NVS region checked (0x9000–0xdfff). Only the on-device checksum is checked; contents are never read or uploaded.');
+ $('state').textContent='Writing flash without erasing ownership storage. Keep the phone awake and connected.';writing=true;
  await loader.writeFlash({fileArray:fs.map(({address,data})=>({address,data})),flashSize:'keep',flashMode:'keep',flashFreq:'keep',eraseAll:false,compress:true,calculateMD5Hash:data=>md5.ArrayBuffer.hash(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)),reportProgress:(i,w,t)=>{const prev=fs.slice(0,i).reduce((n,f)=>n+f.data.length,0);const fraction=t?Math.min(1,w/t):0;const pct=Math.min(99,Math.round(100*(prev+fraction*fs[i].data.length)/totalBytes));$('progress').value=pct;$('state').textContent=fs[i].name+' · '+w+' / '+t+' bytes · '+pct+'% overall';}});
- $('progress').value=100;$('state').textContent='Write and library verification complete. Disconnect and tap RESET.';
- }catch(e){$('state').textContent='Flash failed: '+error(e)+' — re-enter BOOT mode before retrying.';log(error(e));await close();}finally{try{await wake?.release();}catch{}busy=false;$('agree').checked=false;controls();}};
+ $('state').textContent='Checking that ownership storage is unchanged…';
+ await verifyNvsAfter(loader,before);
+ log('Ownership and settings storage: verified unchanged.');
+ $('progress').value=100;$('state').textContent='Firmware verified. Ownership code and saved settings preserved. Disconnect and tap RESET.';
+ }catch(e){$('state').textContent=(writing?'Flash or preservation verification failed: ':'Preflight stopped before any flash writes: ')+error(e)+' — re-enter BOOT mode before retrying.';log(error(e));await close();}finally{before=null;try{await wake?.release();}catch{}busy=false;$('agree').checked=false;controls();}};
 $('copy').onclick=()=>navigator.clipboard.writeText($('log').textContent).catch(e=>log(error(e)));
 // Normal application mode monitor is deliberately independent of ROM flashing.
 function logMonitor(text){
