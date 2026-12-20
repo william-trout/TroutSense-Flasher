@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id);
 let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
 let monitorPort=null,monitorReader=null,monitorTask=null,monitorStopping=false;
+let scanActive=false,scanTimer=null,scanId=null,scanBuffer='',scanResults=[];
 const log=s=>{$('log').textContent+=String(s)+'\n';$('log').scrollTop=$('log').scrollHeight;};
 const error=e=>e?.message||String(e);
 const controls=()=>{
@@ -12,7 +13,7 @@ const controls=()=>{
  $('flash').disabled=busy||monitoring||!loader||!parts||!$('agree').checked;
  $('openMonitor').disabled=!ready||busy||!!transport||monitoring;
  $('closeMonitor').disabled=busy||!monitoring;
- for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect'])$(key).disabled=busy||!monitorReader||monitorStopping;
+ for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
 };
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
 const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x6000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
@@ -80,7 +81,7 @@ async function readMonitor(port){
    reader=port.readable.getReader();monitorReader=reader;controls();
    while(!monitorStopping){
     const {value,done}=await reader.read();if(done)break;
-    if(value?.byteLength)logMonitor(decoder.decode(value,{stream:true}));
+    if(value?.byteLength){const text=decoder.decode(value,{stream:true});logMonitor(text);parseWifiScan(text);}
    }
   }catch(e){
    // The Android WebUSB serial polyfill loses its stream if a zero-length
@@ -104,7 +105,7 @@ $('openMonitor').onclick=async()=>{
  if(busy||transport||monitorPort||!ready)return;busy=true;controls();
  try{
   const port=await serialApi.requestPort({filters:[{usbVendorId:0x303a}]});
-  monitorStopping=false;monitorPort=port;await port.open({baudRate:115200});
+  monitorStopping=false;scanBuffer='';monitorPort=port;await port.open({baudRate:115200});
   if(!port.readable||!port.writable)throw Error('Port did not expose readable and writable streams.');
   $('monitorStatus').textContent='Connected · 115200 baud. Waiting for readings.';
   $('wifiMessage').textContent='';
@@ -120,7 +121,7 @@ $('closeMonitor').onclick=async()=>{
  if(busy||!monitorPort)return;busy=true;monitorStopping=true;controls();
  try{if(monitorReader)await monitorReader.cancel();await monitorTask;await monitorPort.close();}
  catch(e){logMonitor('\nMonitor close: '+error(e)+'\n');}
- finally{monitorPort=null;monitorReader=null;monitorTask=null;$('monitorStatus').textContent='Disconnected.';$('wifiPassword').value='';busy=false;controls();}
+ finally{monitorPort=null;monitorReader=null;monitorTask=null;finishScan('Monitor disconnected.');$('monitorStatus').textContent='Disconnected.';$('wifiPassword').value='';busy=false;controls();}
 };
 $('copyMonitor').onclick=()=>navigator.clipboard.writeText($('monitorLog').textContent).catch(e=>{$('monitorStatus').textContent=error(e);});
 function encodeWifi(ssid,password){
@@ -139,6 +140,45 @@ async function sendMonitor(command,message){
  }catch(e){$('wifiMessage').textContent='USB command failed: '+error(e);}
  finally{writer?.releaseLock();busy=false;controls();}
 }
+function renderWifiScan(){
+ const root=$('wifiScanResults');root.replaceChildren();
+ for(const r of [...scanResults].sort((a,b)=>b.rssi-a.rssi)){
+  const button=document.createElement('button');button.type='button';
+  button.textContent=r.ssid+' · Channel '+r.channel+' · '+r.rssi+' dBm'+(r.security===0?' · Open':' · Secured');
+  button.onclick=()=>{$('wifiSsid').value=r.ssid;$('wifiPassword').focus();};
+  root.append(button);
+ }
+}
+function finishScan(message){
+ clearTimeout(scanTimer);scanTimer=null;scanActive=false;
+ $('wifiScanStatus').textContent=message;controls();
+}
+function parseWifiScan(chunk){
+ // Radio and USB logs can be fragmented. Only complete JSON objects count.
+ scanBuffer=(scanBuffer+chunk).slice(-8192);let consumed=0;
+ for(const match of scanBuffer.matchAll(/\{[^{}]*\}/g)){
+  consumed=match.index+match[0].length;
+  let r;try{r=JSON.parse(match[0]);}catch{continue;}
+  if(!r.wifiScan||!scanActive)continue;
+  if(scanId!==null&&r.id!==scanId)continue;
+  if(scanId===null)scanId=r.id;
+  if(r.wifiScan==='network'&&/^(?:[a-f0-9]{2}){1,32}$/i.test(r.ssidHex)&&Number.isFinite(r.rssi)&&Number.isInteger(r.channel)){
+   const ssid=new TextDecoder().decode(Uint8Array.from(r.ssidHex.match(/../g),v=>parseInt(v,16)));
+   scanResults.push({ssid,rssi:r.rssi,channel:r.channel,security:r.security});
+   renderWifiScan();$('wifiScanStatus').textContent='Scanning… '+scanResults.length+' access point(s) received.';
+  }else if(r.wifiScan==='done'){
+   const missing=r.reported-scanResults.length;
+   finishScan(r.count===0?'No 2.4 GHz Wi-Fi networks found.':r.count+' access point(s) detected · '+scanResults.length+' listed.'+(missing>0?' Some serial records were incomplete; scan again to retrieve them.':'')+(r.count>r.reported?' Results capped at '+r.reported+'.':''));
+  }else if(r.wifiScan==='error'){finishScan('Relay scan failed (code '+r.code+'). Try again.');}
+ }
+ if(consumed)scanBuffer=scanBuffer.slice(consumed);
+}
+$('scanWifi').onclick=()=>{
+ if(busy||!monitorReader||scanActive)return;
+ scanActive=true;scanId=null;scanResults=[];scanBuffer='';renderWifiScan();$('wifiScanStatus').textContent='Scanning 2.4 GHz Wi-Fi networks…';controls();
+ scanTimer=setTimeout(()=>finishScan('Scan response timed out. Confirm relay firmware 0.1.2 or newer and try again.'),35000);
+ void sendMonitor('SCAN\n','Wi-Fi scan requested over USB.');
+};
 $('wifiConnect').onclick=()=>{
  try{
   const password=$('wifiPassword').value;if(!password&&!confirm('Connect to an open Wi-Fi network with no password?'))return;
