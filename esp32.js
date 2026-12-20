@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
-let monitorPort=null,monitorReader=null,monitorTask=null;
+let monitorPort=null,monitorReader=null,monitorTask=null,monitorStopping=false;
 const log=s=>{$('log').textContent+=String(s)+'\n';$('log').scrollTop=$('log').scrollHeight;};
 const error=e=>e?.message||String(e);
 const controls=()=>{
@@ -12,7 +12,7 @@ const controls=()=>{
  $('flash').disabled=busy||monitoring||!loader||!parts||!$('agree').checked;
  $('openMonitor').disabled=!ready||busy||!!transport||monitoring;
  $('closeMonitor').disabled=busy||!monitoring;
- for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect'])$(key).disabled=busy||!monitorReader;
+ for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect'])$(key).disabled=busy||!monitorReader||monitorStopping;
 };
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
 const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x6000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
@@ -72,21 +72,39 @@ function logMonitor(text){
 }
 async function readMonitor(port){
  const decoder=new TextDecoder();
- const reader=port.readable.getReader();monitorReader=reader;controls();
- try{
-  while(true){const {value,done}=await reader.read();if(done)break;if(value)logMonitor(decoder.decode(value,{stream:true}));}
- }catch(e){logMonitor('\nSerial read ended: '+error(e)+'\n');}
- finally{
-  reader.releaseLock();if(monitorReader===reader)monitorReader=null;
-  if(monitorPort===port)$('monitorStatus').textContent='Serial stream ended. Close the monitor and reconnect if needed.';
-  controls();
+ let recoveries=0;
+ while(monitorPort===port&&!monitorStopping){
+  let reader, retry=false;
+  try{
+   if(!port.readable)throw Error('USB serial read stream unavailable.');
+   reader=port.readable.getReader();monitorReader=reader;controls();
+   while(!monitorStopping){
+    const {value,done}=await reader.read();if(done)break;
+    if(value?.byteLength)logMonitor(decoder.decode(value,{stream:true}));
+   }
+  }catch(e){
+   // The Android WebUSB serial polyfill loses its stream if a zero-length
+   // USB packet is enqueued as a byte chunk. Its next readable getter creates
+   // a new stream. Recover the read side without resetting the actual board.
+   retry=!monitorStopping&&serialMode.startsWith('WebUSB')&&/enqueue/i.test(error(e));
+   if(retry){
+    if(++recoveries===1)logMonitor('\n[Recovered an empty USB serial packet; monitoring continues.]\n');
+   }else if(!monitorStopping)logMonitor('\nSerial read ended: '+error(e)+'\n');
+  }finally{
+   if(reader){reader.releaseLock();if(monitorReader===reader)monitorReader=null;}
+   controls();
+  }
+  if(!retry)break;
+  await new Promise(resolve=>setTimeout(resolve,25));
  }
+ if(monitorPort===port&&!monitorStopping)$('monitorStatus').textContent='Serial stream ended. Close the monitor and reconnect if needed.';
+ controls();
 }
 $('openMonitor').onclick=async()=>{
  if(busy||transport||monitorPort||!ready)return;busy=true;controls();
  try{
   const port=await serialApi.requestPort({filters:[{usbVendorId:0x303a}]});
-  monitorPort=port;await port.open({baudRate:115200});
+  monitorStopping=false;monitorPort=port;await port.open({baudRate:115200});
   if(!port.readable||!port.writable)throw Error('Port did not expose readable and writable streams.');
   $('monitorStatus').textContent='Connected · 115200 baud. Waiting for readings.';
   $('wifiMessage').textContent='';
@@ -99,7 +117,7 @@ $('openMonitor').onclick=async()=>{
  }finally{busy=false;controls();}
 };
 $('closeMonitor').onclick=async()=>{
- if(busy||!monitorPort)return;busy=true;controls();
+ if(busy||!monitorPort)return;busy=true;monitorStopping=true;controls();
  try{if(monitorReader)await monitorReader.cancel();await monitorTask;await monitorPort.close();}
  catch(e){logMonitor('\nMonitor close: '+error(e)+'\n');}
  finally{monitorPort=null;monitorReader=null;monitorTask=null;$('monitorStatus').textContent='Disconnected.';$('wifiPassword').value='';busy=false;controls();}
@@ -113,7 +131,7 @@ function encodeWifi(ssid,password){
  return 'WIFI '+hex(s)+' '+(p.length?hex(p):'-')+'\n';
 }
 async function sendMonitor(command,message){
- if(busy||!monitorPort?.writable||!monitorReader)return;
+ if(busy||!monitorPort?.writable||!monitorReader||monitorStopping)return;
  busy=true;controls();let writer;
  try{
   writer=monitorPort.writable.getWriter();await writer.write(new TextEncoder().encode(command));
