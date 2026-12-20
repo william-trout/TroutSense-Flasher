@@ -1,8 +1,8 @@
 const $=id=>document.getElementById(id);
-let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,ESPLoader,Transport,md5;
+let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
 const log=s=>{$('log').textContent+=String(s)+'\n';$('log').scrollTop=$('log').scrollHeight;};
 const error=e=>e?.message||String(e);
-const controls=()=>{$('connect').disabled=!ready||busy||!!transport;$('disconnect').disabled=busy||!transport;$('files').disabled=busy;$('agree').disabled=busy;$('flash').disabled=busy||!loader||!parts||!$('agree').checked;};
+const controls=()=>{$('probeUsb').disabled=busy||!!transport||!navigator.usb;$('connect').disabled=!ready||busy||!!transport;$('disconnect').disabled=busy||!transport;$('files').disabled=busy;$('agree').disabled=busy;$('flash').disabled=busy||!loader||!parts||!$('agree').checked;};
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
 const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x6000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),n=>n.toString(16).padStart(2,'0')).join('');
@@ -24,7 +24,9 @@ $('files').onchange=async()=>{const n=++epoch;parts=null;$('agree').checked=fals
 $('agree').onchange=controls;
 async function close(){const t=transport;loader=null;transport=null;if(t)try{await t.disconnect();}catch(e){log('Disconnect: '+error(e));}controls();}
 $('connect').onclick=async()=>{if(busy||!ready)return;busy=true;controls();try{
+ log('Opening '+serialMode+' chooser for Espressif USB vendor 303a.');
  const port=await serialApi.requestPort({filters:[{usbVendorId:0x303a}]});
+ const info=port.getInfo?.();if(info)log('Selected port: '+JSON.stringify(info));
  transport=new Transport(port,false);
  const candidate=new ESPLoader({transport,baudrate:115200,terminal:{clean(){},writeLine:log,write:log},debugLogging:false});
  $('connection').textContent='Detecting chip…';
@@ -32,6 +34,17 @@ $('connect').onclick=async()=>{if(busy||!ready)return;busy=true;controls();try{
  if(candidate.chip?.CHIP_NAME!=='ESP32-S3'||candidate.secureDownloadMode)throw Error('Expected ESP32-S3 in normal ROM download mode; detected '+chip);
  loader=candidate;$('connection').textContent='Connected: '+chip;
 }catch(e){$('connection').textContent=error(e);log(error(e));await close();}finally{busy=false;controls();}};
+$('probeUsb').onclick=async()=>{if(busy||transport||!navigator.usb)return;busy=true;controls();try{
+ // Read only the selected USB descriptor, without opening or claiming an interface.
+ log('Opening direct WebUSB device chooser (all vendors). Select only the connected relay.');
+ const d=await navigator.usb.requestDevice({filters:[]});
+ const hexId=n=>n.toString(16).padStart(4,'0');
+ log('USB device: '+(d.productName||'Unnamed')+' '+hexId(d.vendorId)+':'+hexId(d.productId));
+ for(const cfg of d.configurations??[])for(const i of cfg.interfaces??[])for(const a of i.alternates??[]){
+  log('Configuration '+cfg.configurationValue+', interface '+i.interfaceNumber+', class '+a.interfaceClass+', subclass '+a.interfaceSubclass+', protocol '+a.interfaceProtocol);
+ }
+ $('connection').textContent=d.vendorId===0x303a?'Espressif USB detected. Click Connect ESP32-S3 next.':'USB detected, but vendor is not Espressif (303a). Check board and boot mode.';
+}catch(e){$('connection').textContent='USB probe: '+error(e);log('USB probe: '+error(e));}finally{busy=false;controls();}};
 $('disconnect').onclick=async()=>{if(busy)return;busy=true;controls();try{await close();$('connection').textContent='Disconnected.';}finally{busy=false;controls();}};
 $('flash').onclick=async()=>{if(busy||!loader||!parts||!$('agree').checked)return;
  if(!confirm('Write complete relay '+parts.version+' firmware to the connected ESP32-S3?'))return;
@@ -46,7 +59,15 @@ window.addEventListener('beforeunload',e=>{if(busy){e.preventDefault();e.returnV
 try{
  ({ESPLoader,Transport}=await import('https://unpkg.com/esptool-js@0.7.1/bundle.js'));
  ({default:md5}=await import('https://esm.sh/spark-md5@3.0.2'));if(md5.ArrayBuffer.hash(new Uint8Array([97,98,99]).buffer)!=='900150983cd24fb0d6963f7d28e17f72')throw Error('MD5 verification self-test failed');
- serialApi=navigator.serial;if(!serialApi&&navigator.usb)({serial:serialApi}=await import('https://unpkg.com/web-serial-polyfill@1.0.15/dist/serial.js'));
+ const android=/Android/i.test(navigator.userAgent)||navigator.userAgentData?.platform==='Android';
+ // Android may expose navigator.serial but its chooser need not enumerate
+ // USB CDC devices. Prefer the proven WebUSB path when USB is available.
+ log('Browser: '+navigator.userAgent);
+ log('WebUSB: '+(navigator.usb?'available':'unavailable')+' · Web Serial: '+(navigator.serial?'available':'unavailable'));
+ if(navigator.usb&&(android||!navigator.serial)){
+  ({serial:serialApi}=await import('https://unpkg.com/web-serial-polyfill@1.0.15/dist/serial.js'));
+  serialMode='WebUSB (serial compatibility)';
+ }else if(navigator.serial){serialApi=navigator.serial;serialMode='Web Serial';}
  if(!serialApi)throw Error('No supported USB/serial API. Open in Chrome or Edge over HTTPS.');
- ready=true;$('connection').textContent='Ready. Enter BOOT mode, then connect.';
+ ready=true;log('Transport selected: '+serialMode);$('connection').textContent='Ready · '+serialMode+'. Enter BOOT mode, then connect.';
 }catch(e){$('connection').textContent='Unable to load flasher: '+error(e);log(error(e));}controls();
