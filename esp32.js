@@ -13,7 +13,7 @@ const controls=()=>{
  $('flash').disabled=busy||monitoring||!loader||!parts||!$('agree').checked;
  $('openMonitor').disabled=!ready||busy||!!transport||monitoring;
  $('closeMonitor').disabled=busy||!monitoring;
- for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
+ for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi','factoryCode','factorySave'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
 };
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
 const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x6000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
@@ -121,7 +121,7 @@ $('closeMonitor').onclick=async()=>{
  if(busy||!monitorPort)return;busy=true;monitorStopping=true;controls();
  try{if(monitorReader)await monitorReader.cancel();await monitorTask;await monitorPort.close();}
  catch(e){logMonitor('\nMonitor close: '+error(e)+'\n');}
- finally{monitorPort=null;monitorReader=null;monitorTask=null;finishScan('Monitor disconnected.');$('monitorStatus').textContent='Disconnected.';$('wifiPassword').value='';busy=false;controls();}
+ finally{monitorPort=null;monitorReader=null;monitorTask=null;finishScan('Monitor disconnected.');$('monitorStatus').textContent='Disconnected.';$('wifiPassword').value='';$('factoryCode').value='';busy=false;controls();}
 };
 $('copyMonitor').onclick=()=>navigator.clipboard.writeText($('monitorLog').textContent).catch(e=>{$('monitorStatus').textContent=error(e);});
 function encodeWifi(ssid,password){
@@ -204,3 +204,10 @@ try{
  if(!serialApi)throw Error('No supported USB/serial API. Open in Chrome or Edge over HTTPS.');
  ready=true;log('Transport selected: '+serialMode);$('connection').textContent='Ready · '+serialMode+'. Enter BOOT mode, then connect.';
 }catch(e){$('connection').textContent='Unable to load flasher: '+error(e);log(error(e));}controls();
+
+$('factorySave').onclick=()=>{
+ const code=$('factoryCode').value.trim().toUpperCase().replaceAll('-','');
+ if(!/^[23456789BCDFGHJKMNPQRSTVWXZ]{8}$/.test(code)){$('wifiMessage').textContent='Enter an eight-character ownership code from Cloud Admin.';return;}
+ if(!confirm('Program this ownership code permanently on this relay? Check that the code was issued for this relay.'))return;
+ $('factoryCode').value='';void sendMonitor('OWNERSHIP '+code+'\n','Ownership code sent over USB. Check the log for configured or rejected.');
+};
