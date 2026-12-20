@@ -1,8 +1,19 @@
 const $=id=>document.getElementById(id);
 let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
+let monitorPort=null,monitorReader=null,monitorTask=null;
 const log=s=>{$('log').textContent+=String(s)+'\n';$('log').scrollTop=$('log').scrollHeight;};
 const error=e=>e?.message||String(e);
-const controls=()=>{$('probeUsb').disabled=busy||!!transport||!navigator.usb;$('connect').disabled=!ready||busy||!!transport;$('disconnect').disabled=busy||!transport;$('files').disabled=busy;$('agree').disabled=busy;$('flash').disabled=busy||!loader||!parts||!$('agree').checked;};
+const controls=()=>{
+ const monitoring=!!monitorPort;
+ $('probeUsb').disabled=busy||!!transport||monitoring||!navigator.usb;
+ $('connect').disabled=!ready||busy||!!transport||monitoring;
+ $('disconnect').disabled=busy||!transport;
+ $('files').disabled=busy||monitoring;$('agree').disabled=busy||monitoring;
+ $('flash').disabled=busy||monitoring||!loader||!parts||!$('agree').checked;
+ $('openMonitor').disabled=!ready||busy||!!transport||monitoring;
+ $('closeMonitor').disabled=busy||!monitoring;
+ for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect'])$(key).disabled=busy||!monitorReader;
+};
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
 const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x6000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),n=>n.toString(16).padStart(2,'0')).join('');
@@ -55,7 +66,71 @@ $('flash').onclick=async()=>{if(busy||!loader||!parts||!$('agree').checked)retur
  $('progress').value=100;$('state').textContent='Write and library verification complete. Disconnect and tap RESET.';
  }catch(e){$('state').textContent='Flash failed: '+error(e)+' — re-enter BOOT mode before retrying.';log(error(e));await close();}finally{try{await wake?.release();}catch{}busy=false;$('agree').checked=false;controls();}};
 $('copy').onclick=()=>navigator.clipboard.writeText($('log').textContent).catch(e=>log(error(e)));
-window.addEventListener('beforeunload',e=>{if(busy){e.preventDefault();e.returnValue='';}});
+// Normal application mode monitor is deliberately independent of ROM flashing.
+function logMonitor(text){
+ const pre=$('monitorLog');pre.textContent=(pre.textContent+text).slice(-120000);pre.scrollTop=pre.scrollHeight;
+}
+async function readMonitor(port){
+ const decoder=new TextDecoder();
+ const reader=port.readable.getReader();monitorReader=reader;controls();
+ try{
+  while(true){const {value,done}=await reader.read();if(done)break;if(value)logMonitor(decoder.decode(value,{stream:true}));}
+ }catch(e){logMonitor('\nSerial read ended: '+error(e)+'\n');}
+ finally{
+  reader.releaseLock();if(monitorReader===reader)monitorReader=null;
+  if(monitorPort===port)$('monitorStatus').textContent='Serial stream ended. Close the monitor and reconnect if needed.';
+  controls();
+ }
+}
+$('openMonitor').onclick=async()=>{
+ if(busy||transport||monitorPort||!ready)return;busy=true;controls();
+ try{
+  const port=await serialApi.requestPort({filters:[{usbVendorId:0x303a}]});
+  monitorPort=port;await port.open({baudRate:115200});
+  if(!port.readable||!port.writable)throw Error('Port did not expose readable and writable streams.');
+  $('monitorStatus').textContent='Connected · 115200 baud. Waiting for readings.';
+  $('wifiMessage').textContent='';
+  logMonitor('\n--- Serial monitor connected ---\n');
+  monitorTask=readMonitor(port);
+ }catch(e){
+  $('monitorStatus').textContent='Monitor connection failed: '+error(e);
+  if(monitorPort)try{await monitorPort.close();}catch{}
+  monitorPort=null;
+ }finally{busy=false;controls();}
+};
+$('closeMonitor').onclick=async()=>{
+ if(busy||!monitorPort)return;busy=true;controls();
+ try{if(monitorReader)await monitorReader.cancel();await monitorTask;await monitorPort.close();}
+ catch(e){logMonitor('\nMonitor close: '+error(e)+'\n');}
+ finally{monitorPort=null;monitorReader=null;monitorTask=null;$('monitorStatus').textContent='Disconnected.';$('wifiPassword').value='';busy=false;controls();}
+};
+$('copyMonitor').onclick=()=>navigator.clipboard.writeText($('monitorLog').textContent).catch(e=>{$('monitorStatus').textContent=error(e);});
+function encodeWifi(ssid,password){
+ const encoder=new TextEncoder(),s=encoder.encode(ssid),p=encoder.encode(password);
+ if(!s.length||s.length>32||s.includes(0))throw Error('SSID must be 1–32 bytes.');
+ if(p.length&&(p.length<8||p.length>63||p.includes(0)))throw Error('Wi-Fi password must be 8–63 bytes, or empty for an open network.');
+ const hex=bytes=>Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
+ return 'WIFI '+hex(s)+' '+(p.length?hex(p):'-')+'\n';
+}
+async function sendMonitor(command,message){
+ if(busy||!monitorPort?.writable||!monitorReader)return;
+ busy=true;controls();let writer;
+ try{
+  writer=monitorPort.writable.getWriter();await writer.write(new TextEncoder().encode(command));
+  $('wifiMessage').textContent=message;
+ }catch(e){$('wifiMessage').textContent='USB command failed: '+error(e);}
+ finally{writer?.releaseLock();busy=false;controls();}
+}
+$('wifiConnect').onclick=()=>{
+ try{
+  const password=$('wifiPassword').value;if(!password&&!confirm('Connect to an open Wi-Fi network with no password?'))return;
+  const command=encodeWifi($('wifiSsid').value,password);$('wifiPassword').value='';
+  void sendMonitor(command,'Credentials sent over USB only. Wait for Wi-Fi status and IP address in the readings log.');
+ }catch(e){$('wifiMessage').textContent=error(e);}
+};
+$('wifiStatus').onclick=()=>sendMonitor('STATUS\n','Status requested.');
+$('wifiDisconnect').onclick=()=>sendMonitor('DISCONNECT\n','Wi-Fi disconnect requested.');
+window.addEventListener('beforeunload',e=>{if(busy||monitorPort){e.preventDefault();e.returnValue='';}});
 try{
  ({ESPLoader,Transport}=await import('https://unpkg.com/esptool-js@0.7.1/bundle.js'));
  ({default:md5}=await import('https://esm.sh/spark-md5@3.0.2'));if(md5.ArrayBuffer.hash(new Uint8Array([97,98,99]).buffer)!=='900150983cd24fb0d6963f7d28e17f72')throw Error('MD5 verification self-test failed');
