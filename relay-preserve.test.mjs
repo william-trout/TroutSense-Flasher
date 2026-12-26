@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {partitionLayout,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter,NVS_START,NVS_SIZE,PARTITION_START} from './relay-preserve.mjs';
+import {partitionLayout,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter,verifyFactoryReset,ownershipCommand,NVS_START,NVS_SIZE,PARTITION_START} from './relay-preserve.mjs';
 function table(entries){
  const b=new Uint8Array(0x1000).fill(255),d=new DataView(b.buffer);
  entries.forEach(([type,sub,offset,size],i)=>{const p=i*32;d.setUint16(p,0x50aa,true);b[p+2]=type;b[p+3]=sub;d.setUint32(p+4,offset,true);d.setUint32(p+8,size,true);b.fill(0,p+12,p+32);});
@@ -36,4 +36,17 @@ test('blank board allowed only if protected NVS region is blank',async()=>{
  const loader={readFlash:async()=>blank,flashMd5sum:async()=>digest};
  await assert.rejects(preserveNvsBefore(loader,files(),'b'.repeat(32)),/existing credentials/);
  assert.equal(await preserveNvsBefore(loader,files(),digest),digest);
+});
+
+test('factory reset requires verified erased settings without reading secret contents',async()=>{
+ const blank='a'.repeat(32),calls=[];
+ await verifyFactoryReset({flashMd5sum:async(a,n)=>{calls.push([a,n]);return blank;}},blank);
+ assert.deepEqual(calls,[[NVS_START,NVS_SIZE]]);
+ await assert.rejects(verifyFactoryReset({flashMd5sum:async()=> 'b'.repeat(32)},blank),/verification failed/);
+});
+test('ownership and hotspot commands validate, normalize and reject injected input',()=>{
+ assert.equal(ownershipCommand('HOTSPOT',' bcdf-ghjk '),'HOTSPOT BCDFGHJK\n');
+ assert.equal(ownershipCommand('OWNERSHIP','BCDF-GHJK'),'OWNERSHIP BCDFGHJK\n');
+ assert.throws(()=>ownershipCommand('HOTSPOT','BCDF\nGHJK'),/eight-character/);
+ assert.throws(()=>ownershipCommand('RESET','BCDFGHJK'),/Unsupported/);
 });

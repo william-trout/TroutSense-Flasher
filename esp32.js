@@ -1,4 +1,4 @@
-import {NVS_SIZE,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter} from './relay-preserve.mjs?v=0.5.9';
+import {NVS_SIZE,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter,verifyFactoryReset,ownershipCommand} from './relay-preserve.mjs?v=0.5.10';
 const $=id=>document.getElementById(id);
 let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
 let monitorPort=null,monitorReader=null,monitorTask=null,monitorStopping=false;
@@ -10,11 +10,12 @@ const controls=()=>{
  $('probeUsb').disabled=busy||!!transport||monitoring||!navigator.usb;
  $('connect').disabled=!ready||busy||!!transport||monitoring;
  $('disconnect').disabled=busy||!transport;
- $('files').disabled=busy||monitoring;$('agree').disabled=busy||monitoring;
+ $('files').disabled=busy||monitoring;$('agree').disabled=busy||monitoring;$('factoryReset').disabled=busy||monitoring;
+ const reset=$('factoryReset').checked;$('eraseNotice').hidden=!reset;$('agreeDetail').textContent=reset?'All existing relay settings and firmware will be erased before installation.':'The ownership code, Wi-Fi and Cloud settings will be verified unchanged.';$('flash').textContent=reset?'Factory Reset and Flash Relay':'Flash Relay (Preserve Settings)';
  $('flash').disabled=busy||monitoring||!loader||!parts||!$('agree').checked;
  $('openMonitor').disabled=!ready||busy||!!transport||monitoring;
  $('closeMonitor').disabled=busy||!monitoring;
- for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi','factoryCode','factorySave'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
+ for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi','factoryCode','factorySave','hotspotStart'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
 };
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
 const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x1000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
@@ -33,8 +34,9 @@ async function validate(files){
   out.push({name,address,data});
  }validatePreservedWrites(out);return {version:m.version,files:out};
 }
-$('files').onchange=async()=>{const n=++epoch;parts=null;$('agree').checked=false;controls();try{const p=await validate($('files').files);if(n!==epoch)return;parts=p;$('validation').textContent='Relay '+p.version+' · all four file hashes verified; protected NVS layout checked.';}catch(e){if(n===epoch)$('validation').textContent=error(e);}finally{controls();}};
+$('files').onchange=async()=>{const n=++epoch;parts=null;$('agree').checked=false;$('factoryReset').checked=false;controls();try{const p=await validate($('files').files);if(n!==epoch)return;parts=p;$('validation').textContent='Relay '+p.version+' · all four file hashes verified; protected NVS layout checked.';}catch(e){if(n===epoch)$('validation').textContent=error(e);}finally{controls();}};
 $('agree').onchange=controls;
+$('factoryReset').checked=false;$('agree').checked=false;$('factoryReset').onchange=()=>{$('agree').checked=false;controls();};
 async function close(){const t=transport;loader=null;transport=null;if(t)try{await t.disconnect();}catch(e){log('Disconnect: '+error(e));}controls();}
 $('connect').onclick=async()=>{if(busy||!ready)return;busy=true;controls();try{
  log('Opening '+serialMode+' chooser for Espressif USB vendor 303a.');
@@ -60,19 +62,21 @@ $('probeUsb').onclick=async()=>{if(busy||transport||!navigator.usb)return;busy=t
 }catch(e){$('connection').textContent='USB probe: '+error(e);log('USB probe: '+error(e));}finally{busy=false;controls();}};
 $('disconnect').onclick=async()=>{if(busy)return;busy=true;controls();try{await close();$('connection').textContent='Disconnected.';}finally{busy=false;controls();}};
 $('flash').onclick=async()=>{if(busy||!loader||!parts||!$('agree').checked)return;
- if(!confirm('Update relay '+parts.version+' firmware while preserving the existing ownership code and Wi-Fi settings?'))return;
+ const reset=$('factoryReset').checked;
+ if(!confirm(reset?'FACTORY RESET: erase ALL relay flash, including ownership, Wi-Fi, Cloud credentials and old firmware, then install '+parts.version+'? This cannot be undone. Cloud registration is not removed.':'Update relay '+parts.version+' firmware while preserving the existing ownership code, Wi-Fi and Cloud settings?'))return;
  busy=true;controls();$('progress').value=0;let wake,before,writing=false;
  try{try{wake=await navigator.wakeLock?.request('screen');}catch{}
  const fs=parts.files;const totalBytes=fs.reduce((n,f)=>n+f.data.length,0);
- $('state').textContent='Checking existing partition table and ownership storage…';
- before=await preserveNvsBefore(loader,fs,md5.ArrayBuffer.hash(new Uint8Array(NVS_SIZE).fill(0xff).buffer));log('Protected NVS region checked (0x9000–0xdfff). Only the on-device checksum is checked; contents are never read or uploaded.');
- $('state').textContent='Writing flash without erasing ownership storage. Keep the phone awake and connected.';writing=true;
- await loader.writeFlash({fileArray:fs.map(({address,data})=>({address,data})),flashSize:'keep',flashMode:'keep',flashFreq:'keep',eraseAll:false,compress:true,calculateMD5Hash:data=>md5.ArrayBuffer.hash(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)),reportProgress:(i,w,t)=>{const prev=fs.slice(0,i).reduce((n,f)=>n+f.data.length,0);const fraction=t?Math.min(1,w/t):0;const pct=Math.min(99,Math.round(100*(prev+fraction*fs[i].data.length)/totalBytes));$('progress').value=pct;$('state').textContent=fs[i].name+' · '+w+' / '+t+' bytes · '+pct+'% overall';}});
- $('state').textContent='Checking that ownership storage is unchanged…';
- await verifyNvsAfter(loader,before);
- log('Ownership and settings storage: verified unchanged.');
- $('progress').value=100;$('state').textContent='Firmware verified. Ownership code and saved settings preserved. Disconnect and tap RESET.';
- }catch(e){$('state').textContent=(writing?'Flash or preservation verification failed: ':'Preflight stopped before any flash writes: ')+error(e)+' — re-enter BOOT mode before retrying.';log(error(e));await close();}finally{before=null;try{await wake?.release();}catch{}busy=false;$('agree').checked=false;controls();}};
+ const blankDigest=md5.ArrayBuffer.hash(new Uint8Array(NVS_SIZE).fill(0xff).buffer);
+ if(reset){validatePreservedWrites(fs);if(typeof loader.flashMd5sum!=='function')throw Error('Cannot verify factory reset; no writes made.');log('Factory reset explicitly selected: full chip erase, then validated firmware installation.');}
+ else{$('state').textContent='Checking existing partition table and ownership storage…';before=await preserveNvsBefore(loader,fs,blankDigest);log('Protected NVS region checked (0x9000–0xdfff). Only the on-device checksum is checked; contents are never read or uploaded.');}
+ $('state').textContent=reset?'Erasing all flash and reinstalling firmware. Keep the phone awake and connected.':'Writing flash without erasing ownership storage. Keep the phone awake and connected.';writing=true;
+ await loader.writeFlash({fileArray:fs.map(({address,data})=>({address,data})),flashSize:'keep',flashMode:'keep',flashFreq:'keep',eraseAll:reset,compress:true,calculateMD5Hash:data=>md5.ArrayBuffer.hash(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)),reportProgress:(i,w,t)=>{const prev=fs.slice(0,i).reduce((n,f)=>n+f.data.length,0);const fraction=t?Math.min(1,w/t):0;const pct=Math.min(99,Math.round(100*(prev+fraction*fs[i].data.length)/totalBytes));$('progress').value=pct;$('state').textContent=fs[i].name+' · '+w+' / '+t+' bytes · '+pct+'% overall';}});
+ $('state').textContent=reset?'Verifying that settings storage is erased…':'Checking that ownership storage is unchanged…';
+ if(reset){await verifyFactoryReset(loader,blankDigest);log('Factory reset: ownership and settings storage verified blank.');}
+ else{await verifyNvsAfter(loader,before);log('Ownership and settings storage: verified unchanged.');}
+ $('progress').value=100;$('state').textContent=reset?'Factory reset and firmware verified. Disconnect, tap RESET, then program the ownership code.':'Firmware verified. Ownership code and saved settings preserved. Disconnect and tap RESET.';
+ }catch(e){$('state').textContent=(writing?'Flash or settings verification failed: ':'Preflight stopped before any flash writes: ')+error(e)+' — re-enter BOOT mode before retrying.';log(error(e));await close();}finally{before=null;try{await wake?.release();}catch{}busy=false;$('agree').checked=false;$('factoryReset').checked=false;controls();}};
 $('copy').onclick=()=>navigator.clipboard.writeText($('log').textContent).catch(e=>log(error(e)));
 // Normal application mode monitor is deliberately independent of ROM flashing.
 function logMonitor(text){
@@ -138,13 +142,13 @@ function encodeWifi(ssid,password){
  const hex=bytes=>Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
  return 'WIFI '+hex(s)+' '+(p.length?hex(p):'-')+'\n';
 }
-async function sendMonitor(command,message){
+async function sendMonitor(command,message,status='wifiMessage'){
  if(busy||!monitorPort?.writable||!monitorReader||monitorStopping)return;
  busy=true;controls();let writer;
  try{
   writer=monitorPort.writable.getWriter();await writer.write(new TextEncoder().encode(command));
-  $('wifiMessage').textContent=message;
- }catch(e){$('wifiMessage').textContent='USB command failed: '+error(e);}
+  $(status).textContent=message;
+ }catch(e){$(status).textContent='USB command failed: '+error(e);}
  finally{writer?.releaseLock();busy=false;controls();}
 }
 function renderWifiScan(){
@@ -212,9 +216,11 @@ try{
  ready=true;log('Transport selected: '+serialMode);$('connection').textContent='Ready · '+serialMode+'. Enter BOOT mode, then connect.';
 }catch(e){$('connection').textContent='Unable to load flasher: '+error(e);log(error(e));}controls();
 
-$('factorySave').onclick=()=>{
- const code=$('factoryCode').value.trim().toUpperCase().replaceAll('-','');
- if(!/^[23456789BCDFGHJKMNPQRSTVWXZ]{8}$/.test(code)){$('wifiMessage').textContent='Enter an eight-character ownership code from Cloud Admin.';return;}
- if(!confirm('Program this ownership code permanently on this relay? Check that the code was issued for this relay.'))return;
- $('factoryCode').value='';void sendMonitor('OWNERSHIP '+code+'\n','Ownership code sent over USB. Check the log for configured or rejected.');
-};
+function sendOwnership(action){
+ let command;try{command=ownershipCommand(action,$('factoryCode').value);}catch(e){$('ownershipMessage').textContent=error(e);return;}
+ const hotspot=action==='HOTSPOT';
+ if(!confirm(hotspot?'Activate the relay’s temporary setup hotspot and restart it? Existing settings are retained, but monitoring may be interrupted.':'Program this ownership code permanently on this relay? Check that the code was issued for this relay.'))return;
+ $('factoryCode').value='';void sendMonitor(command,hotspot?'Hotspot request sent over USB. Check the log for authorized or rejected, then look for TroutSense-Setup- in Wi-Fi settings.':'Ownership code sent over USB. Check the log for configured or rejected.','ownershipMessage');
+}
+$('factorySave').onclick=()=>sendOwnership('OWNERSHIP');
+$('hotspotStart').onclick=()=>sendOwnership('HOTSPOT');

@@ -52,3 +52,16 @@ export async function verifyNvsAfter(loader,before){
  const after=await loader.flashMd5sum(NVS_START,NVS_SIZE);
  if(typeof after!=='string'||after.toLowerCase()!==before)throw Error('Protected ownership storage failed verification. Do not erase flash or reprogram the ownership code; inspect the relay first.');
 }
+
+// A factory reset is deliberately distinct from preservation; a blank digest is mandatory.
+export async function verifyFactoryReset(loader,blankDigest){
+ if(!/^[a-f0-9]{32}$/i.test(blankDigest))throw Error('Invalid erased settings checksum.');
+ const after=await loader.flashMd5sum(NVS_START,NVS_SIZE);
+ if(typeof after!=='string'||after.toLowerCase()!==blankDigest.toLowerCase())throw Error('Factory reset settings verification failed. Do not boot the relay until the flash is verified.');
+}
+export function ownershipCommand(action,raw){
+ if(action!=='OWNERSHIP'&&action!=='HOTSPOT')throw Error('Unsupported ownership action.');
+ const code=raw.trim().toUpperCase().replaceAll('-','');
+ if(!/^[23456789BCDFGHJKMNPQRSTVWXZ]{8}$/.test(code))throw Error('Enter the eight-character ownership code issued by Cloud Admin.');
+ return action+' '+code+'\n';
+}

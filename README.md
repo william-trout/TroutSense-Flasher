@@ -11,3 +11,10 @@ Standalone WebUSB utility for the XM126 and XB122 FTDI bridge (0403:6015). Serve
 5. Reset Device is enabled only if MCUboot reports the matching primary-slot image hash after upload. Check BLE advertising after resetting. The uploader is experimental and not yet tested on physical hardware.
 
 Uses SMP v1 serial framing with base64, CRC-16/XMODEM and <=127-byte frames. No uploads to a server. References: https://docs.mcuboot.com/serial_recovery.html ; https://docs.zephyrproject.org/latest/services/device_mgmt/smp_transport.html
+
+
+## ESP32-S3 relay flasher 0.5.10
+
+Normal updates preserve and verify ownership, Wi-Fi and Cloud settings. For an intentionally clean bench installation, select **Erase all relay settings (factory reset)**, acknowledge the separate confirmation, and flash the complete verified firmware package. The chip is erased before the images are installed and the NVS region must verify blank before boot. This does not change the existing Cloud device registration or release its ownership code. Program a valid Cloud-issued ownership code after resetting.
+
+For an already provisioned relay running the 0.1.14 hotspot-test firmware, open the normal USB serial monitor, enter its existing ownership code and click **Activate Setup Hotspot**. This sends the authenticated firmware command over USB and restarts the relay without erasing its existing settings. Monitoring may temporarily stop during hotspot setup; check the serial log for acceptance or rejection.
