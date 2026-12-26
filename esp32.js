@@ -1,4 +1,4 @@
-import {NVS_SIZE,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter,verifyFactoryReset,ownershipCommand} from './relay-preserve.mjs?v=0.5.10';
+import {NVS_SIZE,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter,verifyFactoryReset,ownershipCommand} from './relay-preserve.mjs?v=0.5.11';
 const $=id=>document.getElementById(id);
 let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
 let monitorPort=null,monitorReader=null,monitorTask=null,monitorStopping=false;
@@ -15,7 +15,7 @@ const controls=()=>{
  $('flash').disabled=busy||monitoring||!loader||!parts||!$('agree').checked;
  $('openMonitor').disabled=!ready||busy||!!transport||monitoring;
  $('closeMonitor').disabled=busy||!monitoring;
- for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi','factoryCode','factorySave','hotspotStart'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
+ for(const key of ['wifiSsid','wifiPassword','wifiConnect','wifiStatus','wifiDisconnect','scanWifi','factoryCode','factorySave','hotspotStart','factoryHotspotPassword'])$(key).disabled=busy||!monitorReader||monitorStopping||(scanActive&&key!=='wifiStatus');
 };
 const addresses={'bootloader.bin':0,'partitions.bin':0x8000,'boot_app0.bin':0xe000,'firmware.bin':0x10000};
 const maxSize={'bootloader.bin':0x8000,'partitions.bin':0x1000,'boot_app0.bin':0x2000,'firmware.bin':0x7f0000};
@@ -134,7 +134,7 @@ $('closeMonitor').onclick=async()=>{
  catch(e){logMonitor('\nMonitor close: '+error(e)+'\n');}
  finally{monitorPort=null;monitorReader=null;monitorTask=null;finishScan('Monitor disconnected.');$('monitorStatus').textContent='Disconnected.';$('wifiPassword').value='';$('factoryCode').value='';busy=false;controls();}
 };
-$('copyMonitor').onclick=()=>navigator.clipboard.writeText($('monitorLog').textContent).catch(e=>{$('monitorStatus').textContent=error(e);});
+$('copyMonitor').onclick=()=>navigator.clipboard.writeText($('monitorLog').textContent.replace(/(Factory setup Wi-Fi password \(private; do not share log\):\s*)[^\r\n]*/g,'$1[redacted]')).catch(e=>{$('monitorStatus').textContent=error(e);});
 function encodeWifi(ssid,password){
  const encoder=new TextEncoder(),s=encoder.encode(ssid),p=encoder.encode(password);
  if(!s.length||s.length>32||s.includes(0))throw Error('SSID must be 1–32 bytes.');
@@ -224,3 +224,5 @@ function sendOwnership(action){
 }
 $('factorySave').onclick=()=>sendOwnership('OWNERSHIP');
 $('hotspotStart').onclick=()=>sendOwnership('HOTSPOT');
+
+$('factoryHotspotPassword').onclick=()=>sendMonitor('FACTORY-HOTSPOT\n','Check the private temporary Wi-Fi password in the serial monitor. Copy Readings Log redacts it.','ownershipMessage');
