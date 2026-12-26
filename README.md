@@ -18,3 +18,6 @@ Uses SMP v1 serial framing with base64, CRC-16/XMODEM and <=127-byte frames. No 
 Normal updates preserve and verify ownership, Wi-Fi and Cloud settings. For an intentionally clean bench installation, select **Erase all relay settings (factory reset)**, acknowledge the separate confirmation, and flash the complete verified firmware package. The chip is erased before the images are installed and the NVS region must verify blank before boot. This does not change the existing Cloud device registration or release its ownership code. Program a valid Cloud-issued ownership code after resetting.
 
 For an already provisioned relay running the 0.1.14 hotspot-test firmware, open the normal USB serial monitor, enter its existing ownership code and click **Activate Setup Hotspot**. This sends the authenticated firmware command over USB and restarts the relay without erasing its existing settings. Monitoring may temporarily stop during hotspot setup; check the serial log for acceptance or rejection.
+
+## 0.5.12 / relay 0.1.16
+Do not program an ownership code as part of new relay production flashing. A factory-reset 0.1.16 relay automatically advertises its MAC-based setup network and Tank Monitor handles Wi-Fi before authenticated ownership registration. The older USB password button is retained only for compatibility with 0.1.15.

@@ -1,4 +1,4 @@
-import {NVS_SIZE,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter,verifyFactoryReset,ownershipCommand} from './relay-preserve.mjs?v=0.5.11';
+import {NVS_SIZE,validatePreservedWrites,preserveNvsBefore,verifyNvsAfter,verifyFactoryReset,ownershipCommand} from './relay-preserve.mjs?v=0.5.12';
 const $=id=>document.getElementById(id);
 let transport=null,loader=null,parts=null,busy=false,ready=false,epoch=0,serialApi,serialMode='',ESPLoader,Transport,md5;
 let monitorPort=null,monitorReader=null,monitorTask=null,monitorStopping=false;
@@ -75,7 +75,7 @@ $('flash').onclick=async()=>{if(busy||!loader||!parts||!$('agree').checked)retur
  $('state').textContent=reset?'Verifying that settings storage is erased…':'Checking that ownership storage is unchanged…';
  if(reset){await verifyFactoryReset(loader,blankDigest);log('Factory reset: ownership and settings storage verified blank.');}
  else{await verifyNvsAfter(loader,before);log('Ownership and settings storage: verified unchanged.');}
- $('progress').value=100;$('state').textContent=reset?'Factory reset and firmware verified. Disconnect, tap RESET, then program the ownership code.':'Firmware verified. Ownership code and saved settings preserved. Disconnect and tap RESET.';
+ $('progress').value=100;$('state').textContent=reset?'Factory reset and firmware verified. Disconnect and tap RESET. For firmware 0.1.16 or newer, use Tank Monitor to set up Wi-Fi before registering ownership.':'Firmware verified. Ownership code and saved settings preserved. Disconnect and tap RESET.';
  }catch(e){$('state').textContent=(writing?'Flash or settings verification failed: ':'Preflight stopped before any flash writes: ')+error(e)+' — re-enter BOOT mode before retrying.';log(error(e));await close();}finally{before=null;try{await wake?.release();}catch{}busy=false;$('agree').checked=false;$('factoryReset').checked=false;controls();}};
 $('copy').onclick=()=>navigator.clipboard.writeText($('log').textContent).catch(e=>log(error(e)));
 // Normal application mode monitor is deliberately independent of ROM flashing.
